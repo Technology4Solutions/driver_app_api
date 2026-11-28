@@ -1,0 +1,198 @@
+//! Session authentication and signed queue context; resource-level 403 checks are disabled.
+use crate::{
+    auth,
+    auth_sessions::{self, Identity},
+    device_status::Config,
+};
+use axum::{
+    body::{to_bytes, Body},
+    extract::Request,
+    http::{header, StatusCode},
+    middleware::Next,
+    response::Response,
+};
+use serde_json::Value;
+use sqlx::MySqlPool;
+use std::sync::Arc;
+const CONTEXT: &str = "_driver_api_auth";
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
+    if request
+        .headers()
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .count()
+        != 1
+    {
+        return auth_sessions::failure(StatusCode::UNAUTHORIZED);
+    }
+    let Some(config) = request.extensions().get::<Arc<Config>>().cloned() else {
+        return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let Some(identity) = auth::identity(&config, request.headers()) else {
+        return auth_sessions::failure(StatusCode::UNAUTHORIZED);
+    };
+    let Some(pool) = request.extensions().get::<MySqlPool>().cloned() else {
+        return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    match auth_sessions::active(&pool, &identity).await {
+        Ok(true) => (),
+        Ok(false) => return auth_sessions::failure(StatusCode::UNAUTHORIZED),
+        Err(_) => return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    request.extensions_mut().insert(identity.clone());
+    if request.uri().path().starts_with("/api/auth/") {
+        return next.run(request).await;
+    }
+    let namespace = namespace(request.uri().path());
+    let (mut parts, body) = request.into_parts();
+    let bytes = match to_bytes(body, BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => return auth_sessions::failure(StatusCode::PAYLOAD_TOO_LARGE),
+    };
+    let mut body: Value = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return auth_sessions::failure(StatusCode::BAD_REQUEST),
+    };
+    if !body.is_object() {
+        return auth_sessions::failure(StatusCode::BAD_REQUEST);
+    }
+    // Bind the trusted identity to this exact payload before handing it to a publisher.
+    if stamp(&mut body, &identity, namespace, &config.jwt_secret).is_err() {
+        return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    next.run(Request::from_parts(parts, Body::from(body.to_string())))
+        .await
+}
+fn namespace(path: &str) -> &'static str {
+    if path.contains("/DeviceStatus/") {
+        "DeviceStatus"
+    } else if path.contains("/DeviceAccess/") {
+        "BulkUserAccess"
+    } else if path.contains("/saveDeviceTrafficAttendance") {
+        "Device"
+    } else if path.contains("/saveTrafficAttendance") {
+        "TrafficAttendance"
+    } else if path.contains("/UserAccess/") {
+        "UserAccess"
+    } else if path.contains("/Alarm/") {
+        "Notification"
+    } else {
+        "DeviceTraffic"
+    }
+}
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct QueueClaims {
+    identity: Identity,
+    namespace: String,
+    digest: String,
+    iss: String,
+    aud: String,
+    exp: u64,
+}
+fn payload_digest(body: &Value) -> Result<String, Error> {
+    let mut payload = body.clone();
+    payload
+        .as_object_mut()
+        .ok_or("invalid queue body")?
+        .remove(CONTEXT);
+    Ok(auth_sessions::hash(&serde_json::to_string(&payload)?))
+}
+pub(crate) fn stamp(
+    body: &mut Value,
+    identity: &Identity,
+    namespace: &str,
+    secret: &str,
+) -> Result<(), Error> {
+    if secret.len() < 32 {
+        return Err("missing queue signing key".into());
+    }
+    let claims = QueueClaims {
+        identity: identity.clone(),
+        namespace: namespace.into(),
+        digest: payload_digest(body)?,
+        iss: "driver_app_api".into(),
+        aud: "driver_app_api_queue".into(),
+        exp: jsonwebtoken::get_current_timestamp() + auth_sessions::REFRESH_LIFETIME_SECONDS,
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+    )?;
+    body[CONTEXT] = Value::String(token);
+    Ok(())
+}
+fn verified_context(body: &Value, secret: &str) -> Result<QueueClaims, Error> {
+    if secret.len() < 32 {
+        return Err("missing queue verification key".into());
+    }
+    let token = body[CONTEXT]
+        .as_str()
+        .ok_or("missing signed queue context")?;
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.leeway = 0;
+    validation.set_issuer(&["driver_app_api"]);
+    validation.set_audience(&["driver_app_api_queue"]);
+    let claims = jsonwebtoken::decode::<QueueClaims>(
+        token,
+        &jsonwebtoken::DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )?
+    .claims;
+    if claims.digest != payload_digest(body)? {
+        return Err("queue payload signature mismatch".into());
+    }
+    Ok(claims)
+}
+pub(crate) fn copy_context(source: &Value, target: &mut Value, secret: &str) -> Result<(), Error> {
+    let claims = verified_context(source, secret)?;
+    stamp(target, &claims.identity, &claims.namespace, secret)
+}
+pub(crate) async fn queued(
+    pool: &MySqlPool,
+    body: &Value,
+    namespaces: &[&str],
+) -> Result<(), Error> {
+    let secret = std::env::var("REAXIUM_API_JWT_SECRET")?;
+    let claims = verified_context(body, &secret)?;
+    if !namespaces.contains(&claims.namespace.as_str()) {
+        return Err("wrong authorization namespace".into());
+    }
+    if !auth_sessions::active(pool, &claims.identity).await? {
+        return Err("revoked queued session".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn queue_signatures_bind_the_payload_and_survive_server_normalization() {
+        let secret = "queue-test-signing-secret-at-least-32-bytes";
+        let identity = Identity {
+            user_id: 42,
+            session_id: "session".into(),
+        };
+        let mut source =
+            json!({"ReaxiumParameters":{"BulkUserAccess":[{"device_id":"935","user_id":"1"}]}});
+        stamp(&mut source, &identity, "BulkUserAccess", secret).unwrap();
+        assert!(verified_context(&source, secret).is_ok());
+        assert!(verified_context(&source, "wrong-queue-key-at-least-32-bytes").is_err());
+        let mut target = json!({"ReaxiumParameters":{"BulkUserAccess":[{"device_id":935,"user_id":1}]},"abulk":true});
+        copy_context(&source, &mut target, secret).unwrap();
+        assert_eq!(
+            verified_context(&target, secret).unwrap().identity.user_id,
+            42
+        );
+        target["ReaxiumParameters"]["BulkUserAccess"][0]["device_id"] = json!(936);
+        assert!(verified_context(&target, secret).is_err());
+        assert!(copy_context(&target, &mut source, secret).is_err());
+    }
+}

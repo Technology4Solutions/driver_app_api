@@ -35,8 +35,8 @@ def configuration(environ, bundle, mode):
     result = dict(environ)
     # Export only application configuration, never arbitrary executable/shell settings.
     allowed = ('DB_', 'DEVICE_STATUS_', 'DEVICE_ACCESS_', 'DEVICE_ATTENDANCE_', 'TRAFFIC_ATTENDANCE_', 'VISION_')
-    exact = {'BROADCAST_ENABLED', 'DASHBOARD_BROADCAST_ENABLED', 'DEVICES_API_EXPORT_DEVICE_STATUS_URL',
-             'RABBITMQ_URL', 'REDIS_URL', 'LOG_LEVEL', 'DISPATCHER_BEARER_TOKEN', 'REAXIUM_API_JWT_SECRET'}
+    exact = {'BROADCAST_ENABLED', 'DEVICES_API_EXPORT_DEVICE_STATUS_URL',
+             'RABBITMQ_URL', 'REDIS_URL', 'LOG_LEVEL', 'DISPATCHER_USERNAME', 'DISPATCHER_PASSWORD', 'REAXIUM_API_JWT_SECRET'}
     for key, value in bundle.items():
         if value is not None and (key.startswith(allowed) or key in exact):
             result[key] = str(value).lower() if isinstance(value, bool) else str(value)
@@ -77,9 +77,12 @@ def configuration(environ, bundle, mode):
         result['RABBITMQ_URL'] = f'amqp://{user}:{password}@driver-app-rabbitmq:5672/%2f'
     result.setdefault('REDIS_URL', 'redis://driver-app-redis:6379/')
     result['APP_ENV'] = environ['ENVIRONMENT'].lower()
-    result.setdefault('BROADCAST_ENABLED', 'true')
+    if not result.get('BROADCAST_ENABLED'):
+        result['BROADCAST_ENABLED'] = 'true'
+    if result['BROADCAST_ENABLED'] not in ('true', 'false'):
+        raise ConfigurationError('BROADCAST_ENABLED must be true or false')
     if result['BROADCAST_ENABLED'] == 'true':
-        for key in ['DEVICES_API_EXPORT_DEVICE_STATUS_URL', 'DISPATCHER_BEARER_TOKEN']:
+        for key in ['DEVICES_API_EXPORT_DEVICE_STATUS_URL', 'DISPATCHER_USERNAME', 'DISPATCHER_PASSWORD']:
             if not result.get(key):
                 raise ConfigurationError(f'Missing enabled broadcast setting: {key}')
     return result

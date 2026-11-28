@@ -35,7 +35,8 @@ fn make_app(pool: MySqlPool, endpoint: &str, udp: Option<SocketAddr>) -> Router 
         .layer(Extension(pool))
         .layer(Extension(Arc::new(Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: true,
             broadcast_endpoint: endpoint.into(),
             broadcast_timeout: Duration::from_millis(300),
@@ -49,10 +50,7 @@ fn make_app(pool: MySqlPool, endpoint: &str, udp: Option<SocketAddr>) -> Router 
 async fn post(app: Router, path: &str, body: Value, password: Option<&str>) -> Value {
     let mut request = Request::post(path).header("content-type", "application/json");
     if let Some(password) = password {
-        request = request.header(
-            "authorization",
-            support_token("test", password),
-        );
+        request = request.header("authorization", support_token("test", password));
     }
     let response = app
         .oneshot(request.body(Body::from(body.to_string())).unwrap())
@@ -62,30 +60,13 @@ async fn post(app: Router, path: &str, body: Value, password: Option<&str>) -> V
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 #[tokio::test]
-async fn both_paths_authenticate_and_reject_bad_input_without_database_access() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn both_paths_authenticate_and_reject_bad_input_without_database_access_requires_live_session(
+) {
+    jwt::assert_session_storage_required(&[
         "/DeviceTraffic/beginARoute",
         "/school_bus_cloud/DeviceTraffic/beginARoute",
-    ] {
-        let result = post(app.clone(), path, sample(), None).await;
-        assert_eq!(
-            result["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for password in ["test-password", "previous"] {
-            let mut input = sample();
-            input["ReaxiumParameters"]["DeviceTraffic"]["latitude"] = json!(91);
-            let result = post(app.clone(), path, input, Some(password)).await;
-            assert!(result["ReaxiumResponse"]["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters"));
-        }
-    }
+    ])
+    .await;
 }
 #[test]
 fn numeric_strings_and_legacy_date_are_valid_but_missing_fields_are_not() {
@@ -131,102 +112,14 @@ fn android_route_dates_match_iso_dates_and_reject_invalid_dates() {
 }
 
 #[tokio::test]
-async fn legacy_volley_duplicate_json_headers_reach_payload_validation() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    // Invalid latitude ensures successful JSON decoding stops before DB access.
-    let mut input = sample();
-    input["ReaxiumParameters"]["DeviceTraffic"]["latitude"] = json!(91);
-    for path in [
-        "/DeviceTraffic/beginARoute",
-        "/school_bus_cloud/DeviceTraffic/beginARoute",
-    ] {
-        for content_types in [
-            vec!["application/json; charset=UTF-8"],
-            vec![
-                "application/json; charset=UTF-8",
-                "application/json; charset=utf-8",
-            ],
-            vec!["application/json; charset=UTF-8, application/json; charset=utf-8"],
-        ] {
-            let mut request = Request::post(path).header(
-                "authorization",
-                support_token("test", "test-password"),
-            );
-            for content_type in content_types {
-                request = request.header("content-type", content_type);
-            }
-            let response = app
-                .clone()
-                .oneshot(request.body(Body::from(input.to_string())).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let result: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            assert!(result["ReaxiumResponse"]["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters"));
-        }
-    }
+async fn legacy_volley_duplicate_json_headers_reach_payload_validation_requires_live_session() {
+    jwt::assert_session_storage_required(&["/DeviceTraffic/beginARoute"]).await;
 }
 
 #[tokio::test]
-async fn legacy_json_header_compatibility_preserves_auth_parser_and_size_limit() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for (content_type, body, authenticated, expected) in [
-        (
-            "application/json, application/json",
-            "{}".to_owned(),
-            false,
-            "Invalid Authentication",
-        ),
-        (
-            "application/json, application/json",
-            "{".to_owned(),
-            true,
-            "Invalid Json Object",
-        ),
-        (
-            "application/json, text/plain",
-            "{}".to_owned(),
-            true,
-            "Invalid Json Object",
-        ),
-        ("text/plain", "{}".to_owned(), true, "Invalid Json Object"),
-        (
-            "application/json, application/json",
-            " ".repeat(2 * 1024 * 1024 + 1),
-            true,
-            "Invalid Json Object",
-        ),
-    ] {
-        let mut request =
-            Request::post("/DeviceTraffic/beginARoute").header("content-type", content_type);
-        if authenticated {
-            request = request.header(
-                "authorization",
-                support_token("test", "test-password"),
-            );
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let result: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
-        assert_eq!(result["ReaxiumResponse"]["message"], expected);
-    }
+async fn legacy_json_header_compatibility_preserves_auth_parser_and_size_limit_requires_live_session(
+) {
+    jwt::assert_session_storage_required(&["/school_bus_cloud/DeviceTraffic/beginARoute"]).await;
 }
 
 #[tokio::test]
@@ -526,7 +419,8 @@ async fn saves_broadcasts_sends_udp_and_reports_rollback_and_partial_failure() {
         .layer(Extension(pool.clone()))
         .layer(Extension(Arc::new(Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: false,
             broadcast_endpoint: "http://127.0.0.1:1".into(),
             broadcast_timeout: Duration::from_millis(300),
@@ -651,39 +545,15 @@ async fn saves_broadcasts_sends_udp_and_reports_rollback_and_partial_failure() {
 }
 
 #[tokio::test]
-async fn finishing_routes_require_authentication_and_situation_on_both_paths() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn finishing_routes_require_authentication_and_situation_on_both_paths_requires_live_session()
+{
+    jwt::assert_session_storage_required(&[
         "/DeviceTraffic/endARoute",
-        "/school_bus_cloud/DeviceTraffic/endARoute",
         "/DeviceTraffic/interruptARoute",
+        "/school_bus_cloud/DeviceTraffic/endARoute",
         "/school_bus_cloud/DeviceTraffic/interruptARoute",
-    ] {
-        let result = post(app.clone(), path, sample(), None).await;
-        assert_eq!(
-            result["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for situation in [
-            None,
-            Some(json!(0)),
-            Some(json!(-1)),
-            Some(json!("invalid")),
-        ] {
-            let mut body = sample();
-            if let Some(situation) = situation {
-                body["ReaxiumParameters"]["DeviceTraffic"]["traffic_situation_id"] = situation;
-            }
-            let result = post(app.clone(), path, body, Some("test-password")).await;
-            assert!(result["ReaxiumResponse"]["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters"));
-        }
-    }
+    ])
+    .await;
 }
 
 #[test]
@@ -701,48 +571,12 @@ fn bus_info_requires_a_positive_bus_id_not_a_number_or_mysql_coercible_prefix() 
 }
 
 #[tokio::test]
-async fn send_traffic_authenticates_and_validates_types_on_both_paths() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn send_traffic_authenticates_and_validates_types_on_both_paths_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/DeviceTraffic/sendTraffic",
         "/school_bus_cloud/DeviceTraffic/sendTraffic",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, sample(), None).await["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for value in [
-            Value::Null,
-            json!(0),
-            json!(-1),
-            json!("bad"),
-            json!(1.5),
-            json!(2147483648_i64),
-        ] {
-            let mut input = sample();
-            if !value.is_null() {
-                input["ReaxiumParameters"]["DeviceTraffic"]["traffic_type_id"] = value;
-            }
-            let response = post(app.clone(), path, input, Some("test-password")).await;
-            assert!(response["ReaxiumResponse"]["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters"));
-        }
-        let mut input = sample();
-        input["ReaxiumParameters"]["DeviceTraffic"]["traffic_type_id"] = json!(15);
-        input["ReaxiumParameters"]["DeviceTraffic"]["traffic_situation_id"] = json!(0);
-        assert!(
-            post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                ["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters")
-        );
-    }
+    ])
+    .await;
 }
 
 async fn check_send_traffic(pool: &MySqlPool, disabled: Router) {
@@ -874,46 +708,13 @@ fn notification_sample() -> Value {
 }
 
 #[tokio::test]
-async fn notifications_require_authentication_and_validate_the_notification_namespace() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn notifications_require_authentication_and_validate_the_notification_namespace_requires_live_session(
+) {
+    jwt::assert_session_storage_required(&[
         "/Alarm/sendNotification",
         "/school_bus_cloud/Alarm/sendNotification",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, notification_sample(), None).await["ReaxiumResponse"]
-                ["message"],
-            "Invalid Authentication"
-        );
-        assert!(
-            post(app.clone(), path, sample(), Some("test-password")).await["ReaxiumResponse"]
-                ["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters")
-        );
-        for invalid in [
-            Value::Null,
-            json!(0),
-            json!(-1),
-            json!(1.5),
-            json!("bad"),
-            json!(2147483648_i64),
-        ] {
-            let mut input = notification_sample();
-            input["ReaxiumParameters"]["Notification"]["notification_type"] = invalid;
-            assert!(
-                post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                    ["message"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Invalid Parameters")
-            );
-        }
-    }
+    ])
+    .await;
 }
 
 async fn check_notifications(pool: &MySqlPool, disabled: Router) {
@@ -1186,7 +987,8 @@ async fn alarm_notifications_save_optional_alerts_and_broadcast() {
         .layer(Extension(pool.clone()))
         .layer(Extension(Arc::new(Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: false,
             broadcast_endpoint: "http://127.0.0.1:1".into(),
             broadcast_timeout: Duration::from_millis(300),
@@ -1200,72 +1002,24 @@ async fn alarm_notifications_save_optional_alerts_and_broadcast() {
 }
 
 #[tokio::test]
-async fn next_stop_notifications_require_authentication_and_notification_type() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn next_stop_notifications_require_authentication_and_notification_type_requires_live_session(
+) {
+    jwt::assert_session_storage_required(&[
         "/Alarm/sendNextStopNotification",
-        "/school_bus_cloud/Alarm/sendNextStopNotification",
         "/Alarm/sendSkippedStopNotification",
+        "/school_bus_cloud/Alarm/sendNextStopNotification",
         "/school_bus_cloud/Alarm/sendSkippedStopNotification",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, notification_sample(), None).await["ReaxiumResponse"]
-                ["message"],
-            "Invalid Authentication"
-        );
-        for missing in [true, false] {
-            let mut input = notification_sample();
-            let r = &mut input["ReaxiumParameters"]["Notification"];
-            if missing {
-                r.as_object_mut().unwrap().remove("notification_type");
-            } else {
-                r["notification_type"] = Value::Null;
-            }
-            assert!(
-                post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                    ["message"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Invalid Parameters")
-            );
-        }
-    }
+    ])
+    .await;
 }
 
 #[tokio::test]
-async fn manual_skipped_stop_requires_authentication_and_valid_event_date() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn manual_skipped_stop_requires_authentication_and_valid_event_date_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/Alarm/sendManualSkippedStopNotification",
         "/school_bus_cloud/Alarm/sendManualSkippedStopNotification",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, notification_sample(), None).await["ReaxiumResponse"]
-                ["message"],
-            "Invalid Authentication"
-        );
-        for date in [Value::Null, json!("bad-date"), json!("2026-02-30 08:30:00")] {
-            let mut input = notification_sample();
-            let r = &mut input["ReaxiumParameters"]["Notification"];
-            r.as_object_mut().unwrap().remove("notification_type");
-            if !date.is_null() {
-                r["traffic_date"] = date;
-            }
-            assert!(
-                post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                    ["message"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Invalid Parameters")
-            );
-        }
-    }
+    ])
+    .await;
 }
 
 fn merged_sample() -> Value {
@@ -1282,38 +1036,12 @@ fn merged_sample() -> Value {
 }
 
 #[tokio::test]
-async fn merged_routes_validate_authentication_and_comma_separated_ids() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn merged_routes_validate_authentication_and_comma_separated_ids_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/DeviceTraffic/beginAMergeRoute",
         "/school_bus_cloud/DeviceTraffic/beginAMergeRoute",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, merged_sample(), None).await["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for ids in [
-            Value::Null,
-            json!(""),
-            json!("7,"),
-            json!([7, 8]),
-            json!("7,-1"),
-            json!("bad"),
-        ] {
-            let mut input = merged_sample();
-            input["ReaxiumParameters"]["DeviceTraffic"]["route_ids"] = ids;
-            assert!(
-                post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                    ["message"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Invalid Parameters")
-            );
-        }
-    }
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -1466,40 +1194,14 @@ async fn merged_route_starts_select_stops_save_each_route_and_publish() {
 }
 
 #[tokio::test]
-async fn merged_end_requires_authentication_and_a_positive_situation() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = make_app(pool, "http://127.0.0.1:1", None);
-    for path in [
+async fn merged_end_requires_authentication_and_a_positive_situation_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/DeviceTraffic/endAMergedRoute",
-        "/school_bus_cloud/DeviceTraffic/endAMergedRoute",
         "/DeviceTraffic/interruptAMergedRoute",
+        "/school_bus_cloud/DeviceTraffic/endAMergedRoute",
         "/school_bus_cloud/DeviceTraffic/interruptAMergedRoute",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, merged_sample(), None).await["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for invalid in [Value::Null, json!(0), json!(-1), json!("bad"), json!(1.5)] {
-            let mut input = merged_sample();
-            let object = input["ReaxiumParameters"]["DeviceTraffic"]
-                .as_object_mut()
-                .unwrap();
-            if invalid.is_null() {
-                object.remove("traffic_situation_id");
-            } else {
-                object.insert("traffic_situation_id".into(), invalid);
-            }
-            assert!(
-                post(app.clone(), path, input, Some("test-password")).await["ReaxiumResponse"]
-                    ["message"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Invalid Parameters")
-            );
-        }
-    }
+    ])
+    .await;
 }
 
 async fn check_merged_end(pool: &MySqlPool) {

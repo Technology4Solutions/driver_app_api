@@ -21,7 +21,7 @@ the deployment defaults use Swarm service names.
    required grants, update Vault DB_* or SCHOOL_BUS_DATASOURCE_* keys, redeploy
    consumers, verify access, and revoke the old database identity/password.
 3. Rotate compromised Cloud account passwords in the database and update clients.
-   Revoke exposed dispatcher tokens, provision a new DISPATCHER_BEARER_TOKEN,
+   Update DISPATCHER_USERNAME and DISPATCHER_PASSWORD after rotating the Cloud account password,
    and restart broadcast consumers.
 4. Generate a new JWT signing secret with at least 32 random bytes directly into
    Vault using an approved secret workflow. Restart all replicas and require

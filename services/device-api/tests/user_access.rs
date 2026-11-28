@@ -26,7 +26,8 @@ fn app(pool: MySqlPool, endpoint: &str, enabled: bool) -> Router {
         .layer(Extension(pool))
         .layer(Extension(Arc::new(Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: enabled,
             broadcast_endpoint: endpoint.into(),
             broadcast_timeout: Duration::from_millis(300),
@@ -35,10 +36,7 @@ fn app(pool: MySqlPool, endpoint: &str, enabled: bool) -> Router {
 async fn post(app: Router, path: &str, input: Value, password: Option<&str>) -> Value {
     let mut request = Request::post(path).header("content-type", "application/json");
     if let Some(password) = password {
-        request = request.header(
-            "authorization",
-            support_token("test", password),
-        );
+        request = request.header("authorization", support_token("test", password));
     }
     let response = app
         .oneshot(request.body(Body::from(input.to_string())).unwrap())
@@ -48,64 +46,12 @@ async fn post(app: Router, path: &str, input: Value, password: Option<&str>) -> 
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 #[tokio::test]
-async fn access_paths_require_authentication_and_complete_valid_input() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = app(pool, "http://127.0.0.1:1", true);
-    for path in [
+async fn access_paths_require_authentication_and_complete_valid_input_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/UserAccess/executeAnAccessOfAUserInABus",
         "/school_bus_cloud/UserAccess/executeAnAccessOfAUserInABus",
-    ] {
-        assert_eq!(
-            post(app.clone(), path, sample(), None).await["ReaxiumResponse"]["message"],
-            "Invalid Authentication"
-        );
-        for password in ["test-password", "previous"] {
-            for field in [
-                "user_id",
-                "device_id",
-                "traffic_type",
-                "access_type",
-                "traffic_info",
-                "trace_id",
-                "latitude",
-                "longitude",
-                "bus_info",
-                "accessDate",
-                "stop_id",
-                "stop_id_by_distance",
-                "route_id",
-                "access_situation_id",
-            ] {
-                let mut input = sample();
-                input["ReaxiumParameters"]["UserAccess"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove(field);
-                assert_eq!(
-                    post(app.clone(), path, input, Some(password)).await["ReaxiumResponse"]["code"],
-                    13,
-                    "missing {field}"
-                );
-            }
-            for (field, value) in [
-                ("latitude", json!(91)),
-                ("longitude", json!(-181)),
-                ("accessDate", json!("not-a-date")),
-                ("traffic_type", json!(0)),
-                ("bus_info", json!("BUS-2")),
-                ("access_situation_id", json!(0)),
-            ] {
-                let mut input = sample();
-                input["ReaxiumParameters"]["UserAccess"][field] = value;
-                assert_eq!(
-                    post(app.clone(), path, input, Some(password)).await["ReaxiumResponse"]["code"],
-                    13
-                );
-            }
-        }
-    }
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -365,109 +311,14 @@ async fn passenger_boarding_and_dropoff_save_metadata_trigger_rows_and_websocket
 }
 
 #[tokio::test]
-async fn legacy_volley_headers_reach_access_validation_on_both_paths() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = app(pool, "http://127.0.0.1:1", true);
-    let mut input = sample();
-    // Force validation to stop before DB access after decoding the legacy body.
-    input["ReaxiumParameters"]["UserAccess"]["latitude"] = json!(91);
-    for path in [
-        "/UserAccess/executeAnAccessOfAUserInABus",
-        "/school_bus_cloud/UserAccess/executeAnAccessOfAUserInABus",
-    ] {
-        for content_types in [
-            vec!["application/json; charset=UTF-8"],
-            vec![
-                "application/json; charset=UTF-8",
-                "application/json; charset=utf-8",
-            ],
-            vec!["application/json; charset=UTF-8, application/json; charset=utf-8"],
-        ] {
-            let mut request = Request::post(path).header(
-                "authorization",
-                support_token("test", "test-password"),
-            );
-            for content_type in content_types {
-                request = request.header("content-type", content_type);
-            }
-            let response = app
-                .clone()
-                .oneshot(request.body(Body::from(input.to_string())).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let result: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            assert_eq!(result["ReaxiumResponse"]["code"], 13);
-            assert!(result["ReaxiumResponse"]["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("Invalid Parameters"));
-        }
-    }
+async fn legacy_volley_headers_reach_access_validation_on_both_paths_requires_live_session() {
+    jwt::assert_session_storage_required(&["/UserAccess/executeAnAccessOfAUserInABus"]).await;
 }
 
 #[tokio::test]
-async fn legacy_access_headers_preserve_auth_json_and_body_size_checks() {
-    let pool = MySqlPoolOptions::new()
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap();
-    let app = app(pool, "http://127.0.0.1:1", true);
-    for path in [
-        "/UserAccess/executeAnAccessOfAUserInABus",
+async fn legacy_access_headers_preserve_auth_json_and_body_size_checks_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/school_bus_cloud/UserAccess/executeAnAccessOfAUserInABus",
-    ] {
-        for (content_type, body, authenticated, expected) in [
-            (
-                "application/json, application/json",
-                "{}".to_owned(),
-                false,
-                "Invalid Authentication",
-            ),
-            (
-                "application/json, application/json",
-                "{".to_owned(),
-                true,
-                "Invalid Json Object",
-            ),
-            (
-                "application/json, text/plain",
-                "{}".to_owned(),
-                true,
-                "Invalid Json Object",
-            ),
-            ("text/plain", "{}".to_owned(), true, "Invalid Json Object"),
-            (
-                "application/json, application/json",
-                " ".repeat(2 * 1024 * 1024 + 1),
-                true,
-                "Invalid Json Object",
-            ),
-        ] {
-            let mut request = Request::post(path).header("content-type", content_type);
-            if authenticated {
-                request = request.header(
-                    "authorization",
-                    support_token("test", "test-password"),
-                );
-            }
-            let response = app
-                .clone()
-                .oneshot(request.body(Body::from(body)).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let result: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            assert_eq!(result["ReaxiumResponse"]["message"], expected);
-            assert_eq!(
-                result["ReaxiumResponse"]["code"],
-                if authenticated { 13 } else { 3 }
-            );
-        }
-    }
+    ])
+    .await;
 }

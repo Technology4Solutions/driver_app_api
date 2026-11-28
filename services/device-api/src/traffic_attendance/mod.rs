@@ -1,18 +1,10 @@
 pub mod queue;
 
-use crate::{
-    device_status::{response, Config},
-    json_body::LegacyJson,
-};
-use axum::{
-    extract::rejection::JsonRejection,
-    http::{HeaderMap, StatusCode},
-    Extension, Json,
-};
+use crate::{device_status::response, json_body::LegacyJson};
+use axum::{extract::rejection::JsonRejection, http::StatusCode, Extension, Json};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::MySqlPool;
-use std::sync::Arc;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Deserialize)]
@@ -63,15 +55,11 @@ async fn store(pool: &MySqlPool, event: &Event) -> Result<(), sqlx::Error> {
     Ok(())
 }
 pub async fn save(
+    _identity: Extension<crate::auth_sessions::Identity>,
     publisher: Option<Extension<queue::Publisher>>,
-    Extension(config): Extension<Arc<Config>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> (StatusCode, Json<Value>) {
     tracing::info!("traffic attendance request received");
-    if !config.authorized(&headers) {
-        return (StatusCode::OK, response(3, "Invalid Authentication"));
-    }
     let failure = || {
         (
             StatusCode::BAD_REQUEST,

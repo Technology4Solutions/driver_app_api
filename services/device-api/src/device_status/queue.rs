@@ -185,6 +185,7 @@ async fn process(
     data: &[u8],
 ) -> Result<Option<Value>, Error> {
     let body: Value = serde_json::from_slice(data)?;
+    crate::access_control::queued(pool, &body, &["DeviceStatus"]).await?;
     let request: Update =
         serde_json::from_value(body["ReaxiumParameters"]["DeviceStatus"].clone())?;
     if !request.valid() {
