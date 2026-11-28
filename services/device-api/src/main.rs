@@ -1,6 +1,6 @@
 use device_api::{admin_router, router, telemetry::Metrics};
 use std::{env, net::SocketAddr};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{filter::filter_fn, prelude::*, EnvFilter};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -9,10 +9,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(dotenvy::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=debug".into()),
+    let log_level = env::var("LOG_LEVEL").unwrap_or_else(|_| "INFO".into());
+    let debug = match log_level.trim().to_ascii_uppercase().as_str() {
+        "INFO" => false,
+        "DEBUG" => true,
+        _ => return Err("LOG_LEVEL must be INFO or DEBUG".into()),
+    };
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_filter(filter_fn(move |metadata| {
+                    log_enabled(metadata.level(), debug)
+                }))
+                .with_filter(EnvFilter::new(if debug { "debug" } else { "info" })),
         )
         .init();
     let bind: SocketAddr = env::var("API_BIND")
@@ -31,6 +41,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         device_api::device_status::queue::Config::from_env()?,
     )
     .await?;
+    let (attendance_publisher, attendance_worker) = device_api::device_attendance::queue::start(
+        database.clone(),
+        device_api::device_attendance::queue::Config::from_env()?,
+    )
+    .await?;
+    let (traffic_attendance_publisher, traffic_attendance_worker) =
+        device_api::traffic_attendance::queue::start(
+            database.clone(),
+            device_api::traffic_attendance::queue::Config::from_env()?,
+        )
+        .await?;
+    let (access_publisher, access_worker) = device_api::device_access::queue::start(
+        database.clone(), device_api::device_access::queue::Config::from_env()?,
+    ).await?;
     let api = tokio::net::TcpListener::bind(bind).await?;
     let admin = tokio::net::TcpListener::bind(admin_bind).await?;
     tracing::info!(%bind, %admin_bind, "service started");
@@ -41,6 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 router(metrics.clone())
                     .layer(axum::Extension(database.clone()))
                     .layer(axum::Extension(status_publisher))
+                    .layer(axum::Extension(access_publisher))
+                    .layer(axum::Extension(attendance_publisher))
+                    .layer(axum::Extension(traffic_attendance_publisher))
                     .layer(axum::Extension(endpoint_config))
                     .layer(axum::Extension(vision_config)),
             )
@@ -53,7 +80,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .await
         }
     );
-    status_worker.shutdown().await;
+    tokio::join!(
+        status_worker.shutdown(),
+        attendance_worker.shutdown(),
+        traffic_attendance_worker.shutdown(),
+        access_worker.shutdown()
+    );
     result?;
     database.close().await;
     Ok(())
@@ -71,4 +103,25 @@ async fn shutdown() {
     tokio::signal::ctrl_c()
         .await
         .expect("install shutdown handler");
+}
+
+fn log_enabled(level: &tracing::Level, debug: bool) -> bool {
+    matches!(*level, tracing::Level::INFO | tracing::Level::ERROR)
+        || (debug && *level == tracing::Level::DEBUG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_levels_filter_events() {
+        for debug in [false, true] {
+            assert!(log_enabled(&tracing::Level::INFO, debug));
+            assert!(log_enabled(&tracing::Level::ERROR, debug));
+            assert_eq!(log_enabled(&tracing::Level::DEBUG, debug), debug);
+            assert!(!log_enabled(&tracing::Level::WARN, debug));
+            assert!(!log_enabled(&tracing::Level::TRACE, debug));
+        }
+    }
 }

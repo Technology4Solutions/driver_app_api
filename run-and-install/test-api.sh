@@ -4,14 +4,16 @@ usage() {
   cat <<'HELP'
 Usage:
   test-api.sh                              Check greeting and liveness (no writes).
+  test-api.sh --interrupt-route PAYLOAD.json Interrupt a route and drop off passengers.
+  test-api.sh --send-traffic PAYLOAD.json   Send a device traffic event.
   test-api.sh --end-route PAYLOAD.json      End a route and clear device activity.
   test-api.sh --begin-route PAYLOAD.json    Start a route (database + Vision + dashboards).
   test-api.sh --device-status PAYLOAD.json  Queue supplied telemetry for background processing.
 
 API_BASE_URL defaults to http://127.0.0.1:8080.
 ADMIN_BASE_URL defaults to http://127.0.0.1:9090.
-The POST uses REAXIUM_API_USER / REAXIUM_API_PASSWORD from the shell environment,
-or prompts for them. Use the same values configured in the API's .env.
+The POST uses CLOUD_USERNAME / CLOUD_PASSWORD from the shell environment,
+or prompts for them. Enter credentials for an active Cloud database account.
 Omitting device_activity in the payload clears the device's existing activity.
 HELP
 }
@@ -20,9 +22,11 @@ endpoint='/device/DeviceStatus/update'
 case "${1:-}" in
   '') [[ $# -eq 0 ]] || { usage; exit 2; } ;;
   --help|-h) usage; exit 0 ;;
-  --device-status|--begin-route|--end-route)
+  --device-status|--begin-route|--end-route|--interrupt-route|--send-traffic)
     [[ $# -eq 2 && -f "$2" ]] || { usage >&2; exit 2; }
     payload="$2"
+    if [[ "$1" == --send-traffic ]]; then endpoint="/DeviceTraffic/sendTraffic"; fi
+    if [[ "$1" == --interrupt-route ]]; then endpoint="/DeviceTraffic/interruptARoute"; fi
     if [[ "$1" == --end-route ]]; then endpoint="/DeviceTraffic/endARoute"; fi
     if [[ "$1" == --begin-route ]]; then endpoint="/DeviceTraffic/beginARoute"; fi
     ;;
@@ -48,23 +52,32 @@ echo 'PASS: GET /health/live'
 [[ -n "$payload" ]] || exit 0
 
 python3 -m json.tool "$payload" >/dev/null
-api_username="${REAXIUM_API_USER:-${REAXIUM_API_BASIC_AUTH_USERNAME:-}}"
-api_password="${REAXIUM_API_PASSWORD:-${REAXIUM_API_BASIC_AUTH_PASSWORD:-}}"
+api_username="${CLOUD_USERNAME:-}"
+api_password="${CLOUD_PASSWORD:-}"
 if [[ -z "$api_username" ]]; then read -r -p 'API username: ' api_username; fi
 if [[ -z "$api_password" ]]; then read -r -s -p 'API password: ' api_password; echo; fi
 [[ -n "$api_username" && -n "$api_password" ]] || { echo 'API credentials must not be empty.' >&2; exit 1; }
-# Put credentials in a private curl config, not the process command line or logs.
+# Keep login credentials and bearer tokens out of process arguments and logs.
 printf '%s\0%s' "$api_username" "$api_password" | python3 -c '
-import base64, pathlib, sys
+import json, pathlib, sys
 user, password = sys.stdin.buffer.read().split(b"\0", 1)
-if b":" in user:
-    sys.exit("The Basic-auth username cannot contain a colon")
-header = base64.b64encode(user + b":" + password).decode("ascii")
 p = pathlib.Path(sys.argv[1])
 p.touch(mode=0o600)
-p.write_text("header = \"Authorization: Basic " + header + "\"\n")
-' "$work_dir/auth.conf"
+p.write_text(json.dumps({"username": user.decode(), "password": password.decode()}))
+' "$work_dir/login.json"
 unset api_password
+curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+  -H 'Content-Type: application/json' --data-binary "@$work_dir/login.json" \
+  "${API_BASE_URL%/}/api/auth/token" > "$work_dir/token.json"
+python3 - "$work_dir/token.json" "$work_dir/auth.conf" <<'PYTOKEN'
+import json, pathlib, re, sys
+token = json.loads(pathlib.Path(sys.argv[1]).read_text())["access_token"]
+if not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
+    sys.exit("Invalid bearer token response")
+p = pathlib.Path(sys.argv[2])
+p.touch(mode=0o600)
+p.write_text('header = "Authorization: Bearer ' + token + '"\n')
+PYTOKEN
 
 echo 'Submitting telemetry: this writes to the configured database.'
 # Do not retry POST: doing so could insert duplicate location records.

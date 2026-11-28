@@ -18,7 +18,8 @@ node {
     stage('Repository Setup') {
         checkout scm
         checkout([$class: 'GitSCM', branches: [[name: '*/develop']], userRemoteConfigs: scm.userRemoteConfigs])
-        sh 'git archive --format=tar -o deployment.tar HEAD ci_cd monitoring VERSION run-and-install/setup-alerts.py'
+        // Ship every tracked file from the selected commit, including test helpers and configuration.
+        sh 'git archive --format=tar -o deployment.tar HEAD'
     }
     withVault(configuration: [vaultUrl: 'http://vault:8200', vaultCredentialId: 'vault-token', timeout: 60], vaultSecrets: [
         [path: "kv/jenkins/${target}_SSH_PRIVATE_KEY", engineVersion: 2, secretValues: [
@@ -35,6 +36,11 @@ node {
             def directory = "/home/ubuntu/installation/git_base_files/driver_app_api/${client}_${target}"
             stage('Remote Repository Setup') {
                 sshCommand remote: remote, command: "mkdir -p '${directory}'"
+                if (target == 'DEV') {
+                    // Finish/stop the current runner before replacing its source files.
+                    sshCommand remote: remote, command: 'if systemctl cat driver-app-k6-web.service >/dev/null 2>&1; then sudo -n systemctl stop driver-app-k6-web.service; fi'
+                    sshCommand remote: remote, command: 'if docker container inspect driver-app-k6-web >/dev/null 2>&1; then docker stop --time 400 driver-app-k6-web; fi'
+                }
                 sshPut remote: remote, from: 'deployment.tar', into: directory
                 sshCommand remote: remote, command: "cd '${directory}' && tar -xf deployment.tar && rm deployment.tar"
             }
@@ -46,6 +52,40 @@ node {
                     sshCommand remote: remote, command: "cd '${directory}' && bash ci_cd/deploy.sh --remove"
                 }
                 sshCommand remote: remote, command: "cd '${directory}' && bash ci_cd/deploy.sh ${arguments}"
+            }
+            if (target == 'DEV') {
+                stage('Deploy k6 Web Runner') {
+                    withVault(configuration: [vaultUrl: 'http://vault:8200', vaultCredentialId: 'vault-token', timeout: 60], vaultSecrets: [
+                        [path: "kv/reaxium_ci/device_api/${client}_${target}", engineVersion: 2, secretValues: [
+                            [envVar: 'K6_DB_URL', vaultKey: 'SCHOOL_BUS_DATASOURCE_URL'],
+                            [envVar: 'K6_DB_USER', vaultKey: 'SCHOOL_BUS_DATASOURCE_USERNAME'],
+                            [envVar: 'K6_DB_PASSWORD', vaultKey: 'SCHOOL_BUS_DATASOURCE_PASSWORD']]]
+                    ]) {
+                        // A dedicated browser login; never reuse the API or Vault token.
+                        withCredentials([string(credentialsId: 'k6-web-access-token', variable: 'K6_WEB_TOKEN')]) {
+                            def tokenFile = "${pwd(tmp: true)}/k6-web-access-token"
+                            def runtimeFile = "${pwd(tmp: true)}/runtime-config.json"
+                            try {
+                                writeFile file: tokenFile, text: env.K6_WEB_TOKEN
+                                writeFile file: runtimeFile, text: groovy.json.JsonOutput.toJson([
+                                    SCHOOL_BUS_DATASOURCE_URL: env.K6_DB_URL,
+                                    SCHOOL_BUS_DATASOURCE_USERNAME: env.K6_DB_USER,
+                                    SCHOOL_BUS_DATASOURCE_PASSWORD: env.K6_DB_PASSWORD
+                                ])
+                                withEnv(["K6_CONFIG_FILE=${runtimeFile}"]) { sh 'chmod 600 "$K6_CONFIG_FILE"' }
+                                withEnv(["K6_TOKEN_FILE=${tokenFile}"]) { sh 'chmod 600 "$K6_TOKEN_FILE"' }
+                                if (!(env.HOST_IP ==~ /[A-Za-z0-9.-]+/)) error('Invalid k6 web public host')
+                                sshCommand remote: remote, command: "mkdir -p '${directory}/.k6-web' && chmod 700 '${directory}/.k6-web'"
+                                sshPut remote: remote, from: tokenFile, into: "${directory}/.k6-web"
+                                sshPut remote: remote, from: runtimeFile, into: "${directory}/.k6-web"
+                                sshCommand remote: remote, command: "cd '${directory}' && mv .k6-web/k6-web-access-token .k6-web/access-token && chmod 600 .k6-web/access-token .k6-web/runtime-config.json && bash ci_cd/k6-web.sh start '${env.HOST_IP}'"
+                            } finally {
+                                withEnv(["K6_TOKEN_FILE=${tokenFile}"]) { sh 'rm -f "$K6_TOKEN_FILE"' }
+                                withEnv(["K6_CONFIG_FILE=${runtimeFile}"]) { sh 'rm -f "$K6_CONFIG_FILE"' }
+                            }
+                        }
+                    }
+                }
             }
             stage('Post-Deployment Verification') {
                 sshCommand remote: remote, command: "cd '${directory}' && bash ci_cd/deploy.sh --status"

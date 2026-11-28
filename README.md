@@ -53,7 +53,7 @@ scrapes for rates. Check http://localhost:9091/targets if panels are empty.
 
 Configuration is loaded automatically from `.env`; existing process environment variables take precedence. `.env` is excluded from Git and Docker build contexts. Use `.env.example` as a template.
 
-Database parameters: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_MAX_CONNECTIONS`, and `DB_CONNECT_TIMEOUT_SECONDS`. All are required for native execution. The API verifies the connection before opening HTTP listeners and closes the pool on graceful shutdown. `API_BIND`, `ADMIN_BIND`, and `RUST_LOG` configure listeners and logging.
+Database parameters: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_MAX_CONNECTIONS`, and `DB_CONNECT_TIMEOUT_SECONDS`. All are required for native execution. The API verifies the connection before opening HTTP listeners and closes the pool on graceful shutdown. `API_BIND`, `ADMIN_BIND`, and `LOG_LEVEL` configure listeners and logging. Set `LOG_LEVEL=INFO` (default) to emit INFO and ERROR logs, or `LOG_LEVEL=DEBUG` to emit INFO, DEBUG, and ERROR logs. Other values are rejected at startup. Restart the service after changing this setting.
 
 Both native execution and Docker Compose connect to the existing remote MySQL server using the settings in `.env`. No database container is created. The database and user must already exist, and the server must be reachable from the API. The current Compose API uses Linux host networking and binds its HTTP listeners to localhost by default.
 
@@ -73,14 +73,14 @@ To also verify the MySQL connection using `.env`:
 cargo test -p device-api --test database -- --ignored
 ```
 
-JSON logs and Prometheus metrics are included. Alert notification delivery requires Alertmanager configuration later. The DeviceStatus endpoint requires shared Basic authentication. The greeting and admin endpoints do not require authentication; keep the admin listener private.
+JSON logs and Prometheus metrics are included. Alert notification delivery requires Alertmanager configuration later. The DeviceStatus endpoint requires shared JWT bearer authentication. The greeting and admin endpoints do not require authentication; keep the admin listener private.
 
 ## Device status update
 
 `POST /api/DeviceStatus/updateStatus` follows the Java `reaxium-device-api` queue workflow.
 The existing `/device/DeviceStatus/update` path is an alias. Both accept JSON in the
-`ReaxiumParameters.DeviceStatus` envelope and keep the existing shared Basic authentication
-(`REAXIUM_API_USER` / `REAXIUM_API_PASSWORD`, with the existing rotation aliases).
+`ReaxiumParameters.DeviceStatus` envelope and keep the shared JWT bearer authentication
+(Cloud database user credentials).
 
 The HTTP handler validates input and publishes a persistent RabbitMQ message with a publisher
 confirmation. It returns HTTP 200 once queued, before any database processing:
@@ -120,16 +120,17 @@ strict date/coordinate/required-field validation. Charging accepts Java boolean/
 Status broadcasts now use HTTP `WebSocketPusher/dispatch`, with the envelope
 `ReaxiumParameters.WebSocketPusher.content`, Java-style device/status/activity fields,
 device serial as `gps_serial`, passenger ID lists, and `last_associated_traffic=3`.
-The route stop join uses Java's `routes_stops_relationship` table. Configure dispatcher Basic auth
-explicitly; Java's hardcoded dispatcher credentials are not copied into Rust.
+The route stop join uses Java's `routes_stops_relationship` table. Dispatcher requests use `Authorization: Bearer <DISPATCHER_BEARER_TOKEN>`.
+Provision a valid token issued by the receiving ReaxiumCloud session service;
+the driver API JWT is separate and is not a Cloud session token. Rotate the
+dispatcher token before it expires and restart the service.
 
 ```dotenv
 APP_ENV=local
 # Blank/unset: disabled for local, enabled for other APP_ENV values.
 BROADCAST_ENABLED=
 DEVICES_API_EXPORT_DEVICE_STATUS_URL=https://your-backend/school_bus_cloud/WebSocketPusher/dispatch
-DEVICE_STATUS_BROADCAST_USERNAME=your_dispatcher_username
-DEVICE_STATUS_BROADCAST_PASSWORD=your_dispatcher_password
+DISPATCHER_BEARER_TOKEN=your_cloud_dispatcher_token
 RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5674/%2f
 REDIS_URL=redis://127.0.0.1:6381/
 DEVICE_STATUS_QUEUE=devicesAPIQueue
@@ -140,7 +141,7 @@ DEVICE_STATUS_MIN_UPDATE_INTERVAL_SECONDS=15
 
 `APP_ENV` defaults to `local` for direct execution. Set it explicitly in non-local deployments.
 Enabled broadcasts require a URL and credentials at startup. HTTP connection/request timeouts
-are 3 seconds. `DASHBOARD_BROADCAST_ENABLED` and ZeroMQ settings now apply only to route endpoints.
+are 3 seconds. `DASHBOARD_BROADCAST_ENABLED` controls route and passenger HTTP dashboard publication.
 
 Compose includes persistent RabbitMQ and Redis services on loopback ports 5674/15674 and 6381,
 separate from the Java local stack's ports. The API uses host networking to reach these services
@@ -179,11 +180,19 @@ failed table and operation. Broadcast failures occur after acknowledgement and d
 ## Start a route (ported from ReaxiumCloud)
 
 `POST /DeviceTraffic/beginARoute` (also `/school_bus_cloud/DeviceTraffic/beginARoute`)
-uses the same `.env` Basic authentication as DeviceStatus. The payload is in
+uses the same `.env` JWT bearer authentication as DeviceStatus. The payload is in
 [`run-and-install/json/begin-route.example.json`](run-and-install/json/begin-route.example.json).
-Numeric fields accept JSON numbers or numeric strings. Dates use `YYYY-MM-DD HH:MM:SS`
-(the legacy `HH::MM::SS` format is also accepted). Optional `users_in_track` is a
+Numeric fields accept JSON numbers or numeric strings. Dates accept `YYYY-MM-DD HH:MM:SS`
+and the Android device format `MM/DD/YYYY HH:MM:SS` (month first). Legacy doubled
+time separators (`HH::MM::SS`) are also accepted. Optional `users_in_track` is a
 comma-separated string, as in the original route activity DAO.
+
+DeviceStatus, route traffic and UserAccess handlers accept repeated `application/json` Content-Type headers,
+including comma-separated values produced when Apache combines headers from the
+legacy Volley client. Only repeated JSON content types are normalized; authentication,
+strict JSON parsing, payload validation and the request body size limit still apply.
+Rejected bodies log a category (`missing_or_invalid_content_type`, `invalid_json_syntax`,
+`invalid_json_data`, or `body_read_or_size_limit`) without logging credentials or payloads.
 
 The handler inserts `device_traffic` with type **3** (route start), situation **1**,
 a snapshot of the stop number/name, and the bus number looked up using the request’s
@@ -195,7 +204,7 @@ columns. Test fixture SQL is **not** a production migration. A missing trigger d
 still needs correcting in MySQL; this port does not change database users or triggers.
 
 After commit, it sends the original Vision route-start event **401** via UDP and
-publishes `ROUTE_MAJOR_TRAFFIC` through the existing ZeroMQ dashboard gateway.
+publishes `ROUTE_MAJOR_TRAFFIC` through the ReaxiumCloud HTTP dashboard gateway.
 The dashboard payload matches `GET_DEVICE_TRAFFIC_INFO_BY_ID`; the port uses a bound
 SELECT instead of calling that procedure. Channels use the device's most recent
 traffic route, matching ReaxiumCloud. The two downstream operations are attempted
@@ -206,7 +215,7 @@ Configure in `.env` (Compose passes these to the API):
 ```dotenv
 VISION_UDP_DESTINATION=YOUR_VISION_SERVER_IP:10004
 VISION_TIMEZONE=America/New_York
-DEVICE_STATUS_ZMQ_ENDPOINT=tcp://127.0.0.1:5555
+DEVICES_API_EXPORT_DEVICE_STATUS_URL=https://your-backend/school_bus_cloud/WebSocketPusher/dispatch
 DEVICE_STATUS_BROADCAST_TIMEOUT_SECONDS=5
 ```
 
@@ -219,7 +228,7 @@ format (including its nonstandard header-length and coordinate padding).
 
 The legacy HTTP-200 envelope is retained. Code `0` means the database committed
 and applicable downstream sends completed. UDP has no receiver acknowledgement,
-and ZeroMQ acceptance does not confirm dashboard delivery. Inactive devices skip
+and HTTP dispatcher success does not confirm dashboard delivery. Inactive devices skip
 Vision, as in the source. No interested businesses means no dashboard messages.
 An empty Vision destination is reported as `vision_status: "not_configured"`,
 not silently counted as success.
@@ -247,8 +256,166 @@ and sends to your configured downstream services. It does not retry the POST.
 
 The ignored `begin_route` integration test requires a disposable MySQL database named
 `device_api_migration_test`; it replaces the test schema. CI runs it after the existing
-DeviceStatus integration test. It uses local UDP/ZeroMQ receivers, verifies automatic
+DeviceStatus integration test. It uses local UDP/HTTP receivers, verifies automatic
 trigger writes, rollback, TIMESTAMP serialization, and truthful partial-failure responses.
+
+## Send alarm notifications
+
+`POST /Alarm/sendNotification` and `/school_bus_cloud/Alarm/sendNotification`
+implement ReaxiumCloud's alarm traffic workflow. Use the same JWT bearer authentication
+as the other driver API endpoints and `ReaxiumParameters.Notification` with required
+`notification_type`, `device_id`, `stop_id`, `route_id`, `driver_id`, `trace_id`,
+`latitude`, `longitude`, and `bus_info`. IDs and coordinates accept numeric strings;
+`bus_info` must identify a positive bus ID. See
+`run-and-install/json/send-notification.example.json`.
+
+The notification type becomes `traffic_type_id`. The server supplies current time
+in America/New_York and forces situation `1`, ignoring caller-supplied traffic date,
+type and situation fields. The event is saved to `device_traffic`, including the
+stop identity and the bus number from the latest route assignment (`assigned_bus`).
+If that assignment has no usable bus number, it falls back to the bus identified by
+`bus_info`;
+`bus_info` retains the reported bus ID. Types 9, 17 and 22 also create an `alerts`
+row linked by `device_traffic_id` when `alert_message` is nonempty (PHP also treats
+`"0"` as empty). Omitting the message records traffic without an alert row. The required integer
+`alerts.session_id` audit field is populated with the reporting `driver_id`, since
+device API requests authenticate with JWT bearer authentication rather than a user session.
+
+The shared pipeline publishes enriched traffic to interested business WebSocket
+channels with the appropriate traffic label. Ordinary alarms skip Vision; route
+start/end/interruption types retain the shared activity and Vision behavior. Type
+14 here does not automatically drop passengers. No SMS, email or parent push is
+sent directly.
+
+Compared with PHP, this API retains the driver's JWT bearer authentication, stricter
+input validation, atomic database writes and explicit downstream failure reporting.
+Success returns code `0` and an empty object array; code `3` with
+`object.database_saved: true` means the event was saved but delivery was incomplete.
+Do not resubmit that event. Requests are not deduplicated by trace ID.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/send-notification.example.json \
+  "$BASE_URL/Alarm/sendNotification"
+```
+
+## Send next-stop notifications
+
+`POST /Alarm/sendNextStopNotification` and
+`/school_bus_cloud/Alarm/sendNextStopNotification` accept the same JWT bearer authentication
+and `ReaxiumParameters.Notification` fields as `sendNotification`. The
+`notification_type` field is required and non-null, but its value is ignored:
+this endpoint always saves traffic type **5**, situation **1**, and current server
+time in America/New_York. Supplied traffic type, situation and date are ignored.
+
+The shared notification pipeline saves `device_traffic`, resolves the route-assigned
+bus number with the `bus_info` fallback, and publishes `ROUTE_MINOR_TRAFFIC` to
+interested businesses. It does not create an `alerts` row, change device activity,
+or send Vision packets, even if an `alert_message` or another notification type
+is supplied. Delivery failures retain the existing `database_saved: true` response.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/send-next-stop-notification.example.json \
+  "$BASE_URL/Alarm/sendNextStopNotification"
+```
+
+## Send skipped-stop notifications
+
+`POST /Alarm/sendSkippedStopNotification` and
+`/school_bus_cloud/Alarm/sendSkippedStopNotification` use JWT bearer authentication and
+`ReaxiumParameters.Notification`, with the same required fields as next-stop requests.
+`notification_type` is required and non-null but its value is ignored. Traffic type
+is always **18**, situation **1**, and event time is current server time in
+America/New_York. The service records a reported skipped stop; it does not detect
+or independently verify skipped stops.
+
+The event is saved in `device_traffic` and published as `ROUTE_MINOR_TRAFFIC` to
+interested business channels. No `alerts` record, device activity change, passenger
+drop-off or Vision packet is produced, even when an alert message is supplied.
+To match ReaxiumCloud, `assigned_bus` comes only from the latest route assignment;
+it does not use the `bus_info` fallback added to the other notification endpoints.
+The shared Rust API retains JWT bearer authentication, stricter validation, transactional
+writes and explicit delivery failure reporting (`database_saved: true` after a saved
+event with incomplete publication). These operational behaviors differ from PHP.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/send-skipped-stop-notification.example.json \
+  "$BASE_URL/Alarm/sendSkippedStopNotification"
+```
+
+## Send manual skipped-stop notifications
+
+`POST /Alarm/sendManualSkippedStopNotification` and
+`/school_bus_cloud/Alarm/sendManualSkippedStopNotification` use JWT bearer authentication
+and `ReaxiumParameters.Notification`. Required fields are `device_id`, `stop_id`,
+`route_id`, `driver_id`, `trace_id`, `traffic_date`, `latitude`, `longitude`, and
+`bus_info` (a bus ID). `notification_type` is not required and is ignored.
+
+The service forces traffic type **27** and situation **2**, preserves the supplied
+`traffic_date` (America/New_York wall time, `YYYY-MM-DD HH:mm:ss`; legacy `::`
+separators are accepted), and records the event in `device_traffic`. It resolves
+stop identity and `assigned_bus` from the latest route assignment, without a
+`bus_info` fallback, matching ReaxiumCloud. Publication uses `ALARM_TRAFFIC`.
+No separate alert, activity change, automatic passenger drop-off or Vision packet
+is produced. Shared Rust authentication, validation, transactions and delivery
+failure reporting remain in place. See
+`run-and-install/json/send-manual-skipped-stop-notification.example.json`.
+
+## Send device traffic
+
+`POST /DeviceTraffic/sendTraffic` and `/school_bus_cloud/DeviceTraffic/sendTraffic`
+use the route endpoints' JWT bearer authentication and `ReaxiumParameters.DeviceTraffic`
+payload. `traffic_type_id` is required (positive integer or numeric string);
+`traffic_situation_id` defaults to `1`. Dates use `YYYY-MM-DD HH:mm:ss` and
+`bus_info` is a positive bus ID string. See `run-and-install/json/send-traffic.example.json`.
+
+Types 15/16 record stop arrival/departure without changing device activity or sending
+Vision packets. Type 3 creates activity and sends Vision event 401; types 4/14 clear
+device activity and send event 402. As in PHP, sending type 14 here does not perform
+`interruptARoute`'s automatic passenger drop-offs. Other types leave activity unchanged
+and skip Vision. Dashboard labels follow PHP's major/minor/access/alarm groups.
+
+A nonempty `alert_message` for types 9, 17 or 22 inserts the corresponding delay alert
+in `alerts`, with the traffic ID, route, bus, trace and event date. Traffic, activity
+and alert writes share one transaction. Downstream failures report `database_saved: true`;
+do not resubmit saved events.
+
+```bash
+./run-and-install/test-api.sh --send-traffic run-and-install/json/send-traffic.example.json
+```
+
+Update the example IDs, trace and date before testing. Rebuild the API image after
+source changes: `docker compose up -d --build --no-deps api`.
+
+## Interrupt a route
+
+`POST /DeviceTraffic/interruptARoute` and
+`/school_bus_cloud/DeviceTraffic/interruptARoute` use the same JWT bearer authentication
+and payload validation as `endARoute`. Use a positive bus ID string for `bus_info`
+and `YYYY-MM-DD HH:mm:ss` for `traffic_date` (legacy double colons also work).
+`traffic_situation_id` is required.
+
+The endpoint inserts device traffic type **14**, clears all activity for the device,
+and automatically inserts passenger drop-offs (type **2**, situation **20**) for
+boardings in the trace without a later drop-off. It preserves passenger boarding
+metadata and uses the supplied stop/coordinates and server time in America/New_York,
+matching ReaxiumCloud. Optional passenger snapshots (`stop_number`, `stop_name`,
+`session_uid`, `assigned_bus`) are copied only when present in the `traffic` schema;
+older schemas require no migration. MySQL timezone tables must include America/New_York.
+These database changes and transactional triggers commit or roll back together.
+After commit it sends Vision event **402** and the dashboard route event. Downstream
+failure uses the existing `database_saved: true` response; do not resubmit saved events.
+
+Replace the example IDs, trace and date with test data before running:
+
+```bash
+./run-and-install/test-api.sh --interrupt-route run-and-install/json/interrupt-route.example.json
+```
 
 ## End a route
 
@@ -294,7 +461,7 @@ with `./run-and-install/run.sh`. The existing destination is retained.
 Dashboard delivery can be disabled temporarily with
 `DASHBOARD_BROADCAST_ENABLED=false` in `.env` (currently set locally). This applies
 to both route endpoints and skips both dashboard data loading and
-ZeroMQ publication. Logs show `broadcast_status: "disabled"`. With Vision also
+HTTP dashboard publication. Logs show `broadcast_status: "disabled"`. With Vision also
 disabled, successful database commits return code 0; validation/database errors still
 fail. No skipped messages are queued or replayed. Set the switch to `true` and recreate
 the API to restore broadcasts. Existing gateway settings are retained.
@@ -335,23 +502,36 @@ forwarded to Swarm. Jenkins secrets and temporary SSH keys are cleaned up afterw
 
 Runtime configuration matches Java's Vault model: create the external Swarm secret
 `VAULT_TOKEN` on each target manager. The API and broker read the KV bundle at
-`kv/reaxium_ci/driver_app_api/${CLIENT}_${ENVIRONMENT}`. Defaults are Vault address
-https://vault.reaxium.com and KV version 2; VAULT_ADDR, VAULT_MOUNT, VAULT_BASE_PATH
-and VAULT_KV_VERSION can be set in the deployment shell. Missing secrets stop startup.
+`kv/reaxium_ci/device_api/${CLIENT}_${ENVIRONMENT}`, shared with the existing Java
+device_api project. Defaults are Vault address
+https://vault.reaxium.com with automatic KV-version detection using the mount tune
+endpoint, matching the Java startup flow. If metadata is inaccessible, detection
+falls back to KV v1 as Java does. Set VAULT_KV_VERSION=1 or 2 to override detection
+for a known mount. VAULT_ADDR, VAULT_MOUNT and VAULT_BASE_PATH can also be set in
+the deployment shell. Missing secrets stop startup.
 DEV and PROD use separate Vault bundles on their respective target hosts, with two
 API replicas by default. No filled development/production env files are required.
+`VAULT_BASE_PATH` can override the shared project path. Application-only updates
+apply that path to the API service; use FULL_STACK once when migrating an existing
+deployment so RabbitMQ also receives the shared path. Its credentials must match
+any existing RabbitMQ data volume. The target's VAULT_TOKEN must have read access
+to the shared bundle. Other required application settings below still apply.
 
 Populate each bundle with:
+
+The Vault entrypoint defaults missing `DB_PORT` to 3306, `DB_MAX_CONNECTIONS`
+to 5 and `DB_CONNECT_TIMEOUT_SECONDS` to 10 (a JDBC URL's port takes precedence
+when deriving the database host). Explicit pool settings are validated before startup.
 
 - DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD; alternatively Java's
   SCHOOL_BUS_DATASOURCE_URL (jdbc:mysql://host:port/database),
   SCHOOL_BUS_DATASOURCE_USERNAME and SCHOOL_BUS_DATASOURCE_PASSWORD.
-- REAXIUM_API_USER and REAXIUM_API_PASSWORD for device API authentication.
+- REAXIUM_API_JWT_SECRET for signing tokens. Login credentials are verified against the Cloud database.
 - RABBITMQ_USER and RABBITMQ_PASSWORD. They initialize the bundled broker and must
   continue to match existing broker storage. RabbitMQ and Redis have dedicated
   stack volumes and internal endpoints; host ports are not published.
-- DEVICES_API_EXPORT_DEVICE_STATUS_URL, DEVICE_STATUS_BROADCAST_USERNAME and
-  DEVICE_STATUS_BROADCAST_PASSWORD for enabled HTTP broadcasts. BROADCAST_ENABLED
+- DEVICES_API_EXPORT_DEVICE_STATUS_URL and DISPATCHER_BEARER_TOKEN
+  for enabled HTTP broadcasts. BROADCAST_ENABLED
   defaults to true for DEV/PROD; set false in the bundle to disable it.
 - Existing optional DEVICE_STATUS_*, VISION_*, DB_* settings, DASHBOARD_BROADCAST_ENABLED,
   RABBITMQ_URL and REDIS_URL can also be supplied. Route dashboard broadcasts and
@@ -379,50 +559,64 @@ python3 ci_cd/test-deployment.py
 
 ### Deployment monitoring with Grafana
 
-`/metrics` is the raw Prometheus feed. Build and deploy a new API image to enable
-the new Linux process CPU, resident memory, threads, file descriptor and uptime
-metrics. CPU at 100% means one CPU core; memory is API process memory, not total
-server or container memory.
+DEV and PROD use Docker Swarm commands (`docker stack deploy`, `docker service`),
+matching reaxium-device-api. Neither the Jenkins build agent nor the deployment
+server needs the Compose plugin. Local development still uses Docker Compose.
+The preflight checks monitoring files and `docker stack deploy` support. It does
+not require `docker stack config`, which is absent from older Docker CLIs;
+the stack file is parsed by `docker stack deploy` when monitoring is deployed.
+Jenkins includes monitoring and the optional Slack setup script in its bundle.
 
-Jenkins includes monitoring and the optional Slack setup script in its deployment
-bundle. Both DEV and PROD deployments automatically start/update Prometheus and
-Grafana after API convergence, including APPLICATION_ONLY deployments. Deployment
-validates the monitoring Compose configuration before making changes, pulls the
-pinned monitoring images and waits for their health checks. Docker Compose 2.24+
-is required on the target manager only; the Jenkins image build needs the Docker
-CLI without Compose. No Slack webhook is required.
+After API convergence, every deployment starts/updates a separate monitoring
+stack named `<API_STACK>_monitoring`, including APPLICATION_ONLY deployments.
+Prometheus and Grafana are pinned to the deployment manager, where their files
+and persistent volumes live. Readiness requires healthy containers. Configuration
+is reapplied on every deployment; no Slack webhook is required.
 
-For a manual monitoring restart on the Swarm manager, run:
+Prometheus updates and rollbacks stop the old task before starting its replacement,
+with a 60-second shutdown grace period. This prevents two tasks from opening the
+same metrics volume and failing with `lock DB directory: resource temporarily unavailable`.
+The volume and stored metrics are retained. Failed monitoring deployments also print
+recent Prometheus logs to Jenkins.
+
+Prometheus discovers all API replicas on internal port 9090 and retains 15 days
+of metrics. CPU is measured per process (100% = one core); resident memory is API
+process memory, not total host/container memory. Build a new API image to include
+these process metrics if the deployed version predates them.
+
+Manual commands on the deployment manager, from the deployment directory:
 
 ```bash
-cd /home/ubuntu/installation/git_base_files/driver_app_api/MARTIN_COUNTY_DEV
 bash ci_cd/monitoring.sh start
+bash ci_cd/monitoring.sh status
+# For a custom API stack, append its name to these commands.
 ```
 
-This joins the existing attachable overlay network and discovers every API replica
-on internal port 9090. The deployment generates task DNS configuration for its stack name; for manual
-use pass it as `bash ci_cd/monitoring.sh start CUSTOM_STACK`. Prometheus retains 15 days of metrics in a volume.
-Grafana settings also persist in a volume. Neither service is publicly exposed.
-
-From your laptop, open an SSH tunnel (replace `SERVER_IP`):
+Monitoring ports are not published. On the manager, get Grafana's container IP:
 
 ```bash
-ssh -N -L 3000:127.0.0.1:3000 -L 9091:127.0.0.1:9091 ubuntu@SERVER_IP
+docker ps --filter label=com.docker.swarm.service.name=driver_app_api_stack_monitoring_grafana
+# Replace CONTAINER_ID with the ID from the previous command:
+docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' CONTAINER_ID
+```
+
+From your laptop, replace GRAFANA_CONTAINER_IP and SERVER_IP:
+
+```bash
+ssh -N -L 3000:GRAFANA_CONTAINER_IP:3000 ubuntu@SERVER_IP
 ```
 
 Open http://localhost:3000, log in initially with `admin` / `admin`, change the
-password when prompted, and open **Dashboards → Device API**. The dashboard shows
-request rate, mean/p95/p99 response time, status codes, error ratio, availability,
-CPU, resident memory, uptime, threads and file descriptors per API replica.
-Rates need at least two scrapes and HTTP graphs need traffic. If graphs are empty,
-check http://localhost:9091/targets: each API replica should be UP.
+password, and open **Dashboards → Device API**. The container IP can change after
+redeployment; obtain it again when needed. Use the same procedure with the
+Prometheus container and port 9090 to access its `/targets` page.
 
-Monitoring configuration is reapplied automatically on each deployment.
-`deploy.sh --status` includes monitoring status. `deploy.sh --remove` stops
-monitoring and removes the API stack while preserving all data volumes.
-CLEAN_DEPLOYMENT restarts both afterward. To stop only monitoring, use
-`bash ci_cd/monitoring.sh stop`. The setup assumes one client/environment per
-target host, as for the API; DEV and PROD retain separate data on their hosts.
+`deploy.sh --status` includes monitoring. `deploy.sh --remove` removes both
+stacks while preserving volumes; CLEAN_DEPLOYMENT starts both again. To stop
+only monitoring, run `bash ci_cd/monitoring.sh stop`. DEV and PROD use separate
+target hosts, as for the API. Existing monitoring volumes use their original
+names to retain data. If you previously started monitoring manually with Compose,
+stop those old containers before migrating so both stacks do not share live data.
 
 `--app` updates only the API in an existing stack. When the stack has no services,
 it creates the full stack for the first deployment. A partial stack missing its API
@@ -434,3 +628,449 @@ convergence failures so Jenkins shows Docker errors before the SSH exception. Th
 health check verifies the HTTP listener after startup, not ongoing dependency health.
 Tests in test-deployment.py are offline; Jenkins/Vault/Swarm integration requires
 configured infrastructure. Ignored database integration tests remain in GitHub CI.
+
+## Start merged routes
+
+`POST /DeviceTraffic/beginAMergeRoute` and
+`/school_bus_cloud/DeviceTraffic/beginAMergeRoute` use the JWT bearer authentication
+and `ReaxiumParameters.DeviceTraffic`. Required fields are `device_id`, `route_ids`
+(a comma-separated string, e.g. `"107,108"`), `driver_id`, `trace_id`, `latitude`,
+`longitude`, `bus_info` (bus ID), and `traffic_date`. No stop ID is required.
+
+For each route in input order, choose the nearest stop whose configured
+`routes_stops_relationship.stop_ratio` contains the event location. If none contains
+it, choose the nearest stop overall. Distances use Haversine with Earth radius
+6,371,000 meters; equal distances retain route stop order. An empty stop set returns
+an explicit error. Traffic type is forced to 3 and situation to 1; the supplied event
+date is preserved. Each route creates its own `device_traffic` and `device_activity`
+records, sends Vision event 401 when enabled, and publishes `ROUTE_MAJOR_TRAFFIC`.
+`assigned_bus` uses that route's latest bus assignment, matching PHP, without a
+fallback to `bus_info`. This does not create a combined route definition.
+
+Each route commits independently. Earlier routes can remain saved after a later
+stop-selection or database failure. Delivery failures are reported per route while
+remaining routes are still processed. Full success returns code 0 and an empty
+object array; errors return code 3 with `object.routes` containing attempted route
+results. Inspect those results and the database before retrying; repeated route
+IDs and repeated requests are not deduplicated. Compared with PHP, this API retains
+JWT bearer authentication, stricter validation, per-route transactions, explicit missing
+stop errors and downstream delivery reporting.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/begin-merged-route.example.json \
+  "$BASE_URL/DeviceTraffic/beginAMergeRoute"
+```
+
+The isolated `merged_route_starts_select_stops_save_each_route_and_publish` test
+uses the same disposable database as other integration tests. Run database tests
+serially (`--test-threads=1`).
+
+## End merged routes
+
+`POST /DeviceTraffic/endAMergedRoute` and
+`/school_bus_cloud/DeviceTraffic/endAMergedRoute` use the JWT bearer authentication
+and `ReaxiumParameters.DeviceTraffic`. Use the merged-start fields plus required
+`traffic_situation_id` (a positive integer or numeric string). The service forces
+traffic type **4**, preserving the supplied situation, date and trace ID. Use the
+trace ID of the run being ended. Stop selection and route-assigned bus lookup are
+the same as merged start; no `stop_id` is required.
+
+Each route records its own end event and clears **all device_activity rows for the
+device**, including routes not listed in the request. Other devices are unaffected.
+It sends Vision event **402** when enabled and publishes `ROUTE_MAJOR_TRAFFIC` for
+each route. It does not automatically drop off passengers or create alerts.
+
+Routes commit independently, with each route's traffic and activity deletion in a
+transaction. A later failure can leave earlier routes saved and activity cleared.
+Delivery failures report per-route saved status while remaining routes continue.
+The response and operational differences from PHP match the merged-start endpoint.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/end-merged-route.example.json \
+  "$BASE_URL/DeviceTraffic/endAMergedRoute"
+```
+
+## Interrupt merged routes
+
+`POST /DeviceTraffic/interruptAMergedRoute` and
+`/school_bus_cloud/DeviceTraffic/interruptAMergedRoute` use JWT bearer authentication and
+the same `ReaxiumParameters.DeviceTraffic` fields as merged end. Supply the active
+run's `trace_id`, comma-separated `route_ids`, event date, coordinates, bus ID and
+required positive `traffic_situation_id`. Type is forced to **14**; situation and
+event date are preserved.
+
+Phase one processes every requested route: select a stop, insert `device_traffic`,
+clear **all activity for the device**, attempt Vision event **402**, and publish
+`ROUTE_MAJOR_TRAFFIC`. Route-assigned bus lookup matches PHP without a `bus_info`
+fallback. No separate alert is created. Each route commits independently.
+
+Only after all device events are saved, phase two reselects the stop for each route
+and inserts automatic passenger drop-offs. It matches boarding records by **trace
+ID only**, across devices and routes, when no later drop-off exists for the same
+passenger and trace. The first route can therefore drop off all remaining passengers
+at its selected stop. Original passenger/device/route/bus/audit metadata is retained;
+stop identity and event coordinates come from the interruption. Drop-offs use type
+**2**, situation **20**, message `Automatic drop off due to route interruption`, and
+**current server time in America/New_York**, rather than the supplied traffic date.
+MySQL timezone tables must contain America/New_York.
+
+A failed route write or stop lookup prevents the passenger phase. A delivery failure
+still allows all routes and passenger drop-offs to be processed. Passenger failure
+leaves already committed device events and any earlier drop-offs intact. Code 3
+includes per-route results and `passenger_dropoffs` results when attempted; inspect
+the database before retrying. Full success is code 0 with an empty object array.
+Shared Rust authentication, validation, transaction and delivery reporting conventions
+are retained; there is no transaction covering the complete request.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/interrupt-merged-route.example.json \
+  "$BASE_URL/DeviceTraffic/interruptAMergedRoute"
+```
+
+## Record passenger access
+
+`POST /UserAccess/executeAnAccessOfAUserInABus` and
+`/school_bus_cloud/UserAccess/executeAnAccessOfAUserInABus` use JWT bearer authentication
+and `ReaxiumParameters.UserAccess`. Legacy Volley duplicate JSON content types are
+normalized before strict JSON parsing. Logs identify request arrival, rejection reason,
+and final database/publication status without logging credentials. With `LOG_LEVEL=DEBUG`,
+logs also include the outgoing WebSocket gateway JSON object (including passenger data
+and channels) before sending, and a confirmation after the gateway reports success.
+These payload and confirmation logs are omitted at `LOG_LEVEL=INFO`.
+Required fields are `user_id`, `device_id`,
+`traffic_type`, `access_type`, `traffic_info`, `trace_id`, `latitude`, `longitude`,
+`bus_info` (bus ID), `accessDate`, `stop_id`, `stop_id_by_distance`, `route_id`, and
+`access_situation_id`. Numeric fields accept numeric strings. `accessDate` is a Unix
+**millisecond timestamp**, converted to America/New_York and stored to whole seconds.
+Replace the example timestamp with the actual event time.
+
+The device supplies the decision: type 1 normally boards, type 2 drops off, and the
+supplied type/situation are preserved. This is not RFID/password authentication or
+an authorization decision. `access_id` is the first `user_access_data` row matching
+user and access method, without a status filter, matching `GET_USER_ACCESS_ID`.
+If no credential exists the database determines whether NULL is permitted; the
+standard schema requires it and rejects the insert. No credential is fabricated.
+
+The service inserts `traffic`, retaining trace, location, stops and bus ID.
+Stop identity prefers a positive `stop_id_by_distance`, else `stop_id`. A missing
+preferred stop produces NULL snapshots without a second lookup. Snapshots are
+written when supported by the installed schema. `assigned_bus` is the latest route
+assignment's bus number; there is no `bus_info` fallback. Existing database triggers
+(such as `traffic_insert` writing `traffic_view`) execute within the transaction.
+
+After commit, enriched passenger/route/stop data is published to business WebSocket
+channels determined by the device's latest device traffic. Enrichment matches
+`GET_TRAFFIC_INFO_BY_ID`, including its INNER JOIN on `stop_id_by_distance`.
+Types 1/2 use `ACCESS_TRAFFIC`; other types use the shared traffic label mapping.
+There is no Vision transmission, separate alert, device activity change, or direct
+parent push/email/SMS in this service. Boardings with the same trace ID are available
+to route-interruption automatic drop-offs.
+
+Success returns application code 0, `SUCCESSFUL REQUEST`, and an empty object array.
+Validation/storage errors use code 13 (JWT bearer authentication rejection uses code 3,
+consistent with other Rust endpoints). A publication failure reports code 13 with
+`object.database_saved: true`, `traffic_id` and `broadcast_status`; do not resubmit
+that saved event. Disabling broadcasts skips enrichment and network IO. Compared
+with PHP, the API retains stricter validation, JWT bearer authentication, transactions,
+sanitized error messages and explicit delivery reporting. It does not upsert or
+ignore duplicates: the database's existing unique key remains authoritative.
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/user-access.example.json \
+  "$BASE_URL/UserAccess/executeAnAccessOfAUserInABus"
+```
+
+The isolated `user_access` database test uses `device_api_migration_test`, with the
+same timezone data prerequisite as interruption tests. Run it separately from other
+database tests because fixtures rebuild the same tables.
+
+## k6 load tests
+
+The CLI and DEV web runner cover all 16 business services individually, plus
+route journeys and an all-services scenario. See
+[load-test instructions](run-and-install/load-test/README.md#coverage-for-every-business-service)
+for dataset requirements, commands, and verification.
+
+
+### API error logs and Slack alerts
+
+The monitoring deployment includes Loki (seven-day filesystem retention) and
+Grafana Alloy. Alloy runs on every Swarm node and collects only containers whose
+`com.docker.swarm.service.name` matches this deployment's API service. Loki and
+Alloy are private to the monitoring network; no additional public ports are opened.
+Alloy needs access to each node's Docker socket. Its read offsets persist in a
+node-local volume, and its configuration is distributed through Swarm configs.
+
+After pushing these changes, rerun Jenkins deployment with the existing API image
+version. No API image rebuild is required. In Grafana, **Explore → Loki** should
+show logs for `{service_name="driver-app-api"}`.
+
+The provisioned alert **Device API recorded an ERROR log**, in the **Device API**
+folder, checks every 30 seconds for JSON `level="ERROR"` events over the last two
+minutes. It routes directly to the existing contact point **Slack alerts** in
+Grafana organization 1; create/test that contact point before deployment. No Slack
+webhook is stored in Git. Existing notification policies are preserved. File-
+provisioned rules must be edited in the provisioning file, then redeployed.
+
+Notifications group matching errors while the alert is firing. This is not one
+Slack message per individual log line. Use Explore for the full log details.
+Only JSON API ERROR events are matched; other stacks, warnings, plain-text
+startup failures, and errors before collection begins are outside this rule.
+Loki downtime produces an alert evaluation error rather than a normal result.
+
+The new Loki and Alloy data volumes survive monitoring restarts/removal. Back up
+Loki's volume if historical logs must survive losing the monitoring node. This
+single-instance Loki setup follows the existing single-node monitoring storage
+model; it is not a highly available logging cluster.
+
+## Device attendance session events
+
+`POST /api/Device/saveDeviceTrafficAttendance` uses the shared JWT bearer authentication
+and accepts `ReaxiumParameters.Device`, matching the Java service. Example:
+
+```json
+{"ReaxiumParameters":{"Device":{"device_id":"42","activity_id":4,"place_id":5,"traffic_type_id":21,"traffic_attendance_date":"2026-11-15 10:20:30","trace_id":"session-1","user_id":6}}}
+```
+
+Only the envelope, Device object and non-null device ID are required. Empty device
+IDs remain accepted, and other fields may be omitted/null, as in Java; database
+constraints can still reject them during background processing. Numeric IDs accept
+numeric strings. The event type and device timestamp are preserved without session
+transition checks. Each event inserts a new `device_traffic_attendance` row; there
+is no deduplication, user attendance insert, or broadcast.
+
+HTTP 200/code 0 with `Device Attendance record queued` means RabbitMQ confirmed
+publication, before persistence. Invalid payloads and publication failures return
+HTTP 400/code 500 with `Error reporting Device attendance record`. Authentication
+uses the existing Rust HTTP 200/code 3 convention. JSON and legacy duplicate JSON
+content types are supported; URL-encoded forms are not parsed.
+
+The worker uses durable topic exchange `attendanceAPIExchange`, durable queue
+`attendanceAPIQueue`, routing key `reaxium.devices.attendance.api.#`, one consumer
+per process, and prefetch 1. Override with `DEVICE_ATTENDANCE_EXCHANGE`,
+`DEVICE_ATTENDANCE_QUEUE`, and `DEVICE_ATTENDANCE_ROUTING_KEY`; connection uses
+`RABBITMQ_URL`. These environment variables are optional. Startup requires this
+queue connection. Sharing the Java queue creates competing consumers.
+
+The worker acknowledges successful inserts and logs/rejects failed events without
+requeue. It reconnects after broker outages and drains on shutdown within 15 seconds.
+Publisher confirmations and explicit rejection follow the existing Rust status
+worker conventions. The table must already exist; no schema migration is applied.
+
+`cargo test --workspace` checks payload compatibility, authentication and error
+responses without dependencies. The optional integration test verifies HTTP queue
+acceptance, all stored fields, and duplicate insertion using disposable MySQL and
+RabbitMQ (database name must be `device_api_migration_test`):
+
+```sh
+TEST_DATABASE_URL='mysql://TEST_USER:TEST_PASSWORD@127.0.0.1:3306/device_api_migration_test' \
+TEST_RABBITMQ_URL='amqp://guest:guest@127.0.0.1:5672/%2f' \
+  cargo test -p device-api --test device_attendance -- --ignored --test-threads=1
+```
+
+## Individual attendance access
+
+`POST /api/Device/saveTrafficAttendance` records a user's attendance access through
+RabbitMQ, matching the Java service. It uses the shared JWT bearer authentication and JSON
+(including legacy duplicate JSON content types). Example payload:
+
+```json
+{"ReaxiumParameters":{"UserAccess":{"user_id":6,"device_id":"42","traffic_type":1001,"access_type":1,"traffic_info":"Check in","trace_id":"attendance-access-test-001","activity_id":4,"place_id":5}}}
+```
+
+Only the envelope, UserAccess object and non-null `user_id` are required by the
+handler. Numeric IDs accept numeric strings. Missing other fields may fail database
+constraints later. Each message inserts `traffic_attendance`: `traffic_type` maps to
+`traffic_type_id` and `access_type` directly to `access_id`, with no credential lookup.
+Device, user, activity, place, trace and traffic info are copied. The worker sets
+`datetime` to server local processing time (configure the runtime timezone to match
+Java if needed) and `session_uid` to 0. Client timestamps/session IDs are ignored.
+There are no session transitions, duplicate checks, broadcasts or notifications.
+
+HTTP 200/code 0, `traffic Attendance record queued`, confirms publication before
+persistence. Validation/publication failures use HTTP 400/code 500,
+`Error reporting Traffic attendance record`. Authentication retains HTTP 200/code 3.
+The durable queue is `trafficAttendanceAPIQueue`, exchange
+`trafficAttendanceAPIExchange`, routing key `reaxium.devices.traffic.attendance.api.#`.
+Override via `TRAFFIC_ATTENDANCE_QUEUE`, `TRAFFIC_ATTENDANCE_EXCHANGE`, and
+`TRAFFIC_ATTENDANCE_ROUTING_KEY`; connection uses `RABBITMQ_URL`. Compose and Vault
+support these settings. Sharing the Java queue creates competing consumers.
+
+One worker per process consumes with prefetch 1, acknowledges inserts, rejects/logs
+failures without requeue, reconnects after outages, and drains on shutdown within
+15 seconds. Startup requires RabbitMQ; the table must already exist. Successful
+inserts log the saved ID, user ID and trace ID. Verify the submitted trace in the
+API's configured database:
+
+```sql
+SELECT * FROM traffic_attendance
+WHERE trace_id = 'attendance-access-test-001'
+ORDER BY traffic_attendance_id DESC;
+```
+
+Regular tests require no dependencies. The optional end-to-end test checks queueing,
+field mappings and duplicate insertion against disposable MySQL/RabbitMQ:
+
+```sh
+TEST_DATABASE_URL='mysql://TEST_USER:TEST_PASSWORD@127.0.0.1:3306/device_api_migration_test' \
+TEST_RABBITMQ_URL='amqp://guest:guest@127.0.0.1:5672/%2f' \
+  cargo test -p device-api --test traffic_attendance -- --ignored --test-threads=1
+```
+
+After rebuilding/restarting, test with valid IDs and a unique trace ID:
+
+```sh
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/traffic-attendance.example.json \
+  'http://localhost:8080/api/Device/saveTrafficAttendance'
+```
+
+## Bulk passenger access
+
+`POST /api/DeviceAccess/bulkUserAccess` and its device-client alias
+`/device/DeviceAccess/bulkUserAccess` accept `ReaxiumParameters.BulkUserAccess`
+using the shared JWT bearer authentication. See
+`run-and-install/json/bulk-user-access.example.json`. Replace the fixture IDs and
+`accessDate` (Unix milliseconds) with valid test values before sending:
+
+```sh
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @run-and-install/json/bulk-user-access.example.json \
+  http://localhost:8080/api/DeviceAccess/bulkUserAccess
+```
+
+The envelope must contain a nonempty array. As in Java, individual missing/null
+fields are accepted at the HTTP boundary; incompatible field types are rejected.
+Numeric strings are accepted. The server sets the internal `abulk` flag and does
+not trust a client-supplied flag. Success is HTTP 200/code 0, `Device Access queued`;
+validation/publishing failures are HTTP 400/code 500, `Error reporting device access`.
+Authentication retains Rust's HTTP 200/code 3 convention. JSON and duplicate legacy
+JSON content types are supported; URL-encoded forms are not parsed.
+
+The durable topic exchange `devicesAccessAPIExchange`, queue `devicesAccessAPIQueue`,
+and routing key `reaxium.devices.access.api.#` match Java. Override them using
+`DEVICE_ACCESS_EXCHANGE`, `DEVICE_ACCESS_QUEUE`, and `DEVICE_ACCESS_ROUTING_KEY`;
+connections use `RABBITMQ_URL` and `REDIS_URL`. Compose and Vault support these
+settings. Startup requires the queue connection. One Rust consumer per process
+uses manual acknowledgements and prefetch 5 (Java scales from one to two consumers).
+Publishing uses persistent messages with confirmed routing; broker outages fail
+HTTP publication. The connection recovers and shutdown drains within 15 seconds.
+The worker also understands Java single-access messages sharing the same queue.
+Sharing the queue with Java creates competing consumers; use separate topology for
+isolated tests.
+
+For each record, credential lookup matches user ID and access method without a
+status filter; the first matching `user_access_data_id` becomes `traffic.access_id`.
+Route assignment uses the latest related bus number; submitted `bus_info` remains
+separate. Redis reads Java's credential objects and route/bus keys. Route/bus and
+negative credential values use Java's shared keys and four-hour TTL. Positive
+credential IDs have a separate `rust:device:user_creds_id:<user>:<method>` key with
+the same TTL, avoiding incomplete or secret-bearing objects in the Java cache.
+Redis failures fall back to database lookup. Missing credentials and invalid dates
+skip that record. If nothing can be saved, the message enters retry handling.
+
+The worker inserts passenger `traffic` in one transaction, preserving supplied
+types/situations, trace, route, stops and location. `accessDate` is converted to
+America/New_York and truncated to whole seconds. Snapshot stop identity prefers
+a positive distance stop, otherwise the explicit stop. Current server local time
+sets `last_update` when supported. Existing unique keys remain authoritative; SQL
+errors roll back the batch, matching Spring's rollback-only behavior after a
+repository persistence error. This is not an attendance-table insert or a boarding
+authorization decision.
+
+After commit, enriched traffic with Java's constant `ACCESS_TRAFFIC` label is sent
+to the HTTP WebSocket dispatcher. It uses `BROADCAST_ENABLED`, `APP_ENV`,
+`DEVICES_API_EXPORT_DEVICE_STATUS_URL` and `DISPATCHER_BEARER_TOKEN`, following
+the status worker's configuration. Missing enrichment or HTTP failures are logged
+without retrying committed traffic. No Crisis/Vision call or direct parent
+notification is added. HTTP queue acceptance is not a database or broadcast result.
+
+Constraint/duplicate failures are rejected without retry. Other failures republish
+persistent messages with `x-retry-count` up to three retries. Exhausted messages
+are saved in `messages` with topic `DEVICE_ACCESS`, status `ERROR`, the source
+payload, device ID, and error text before acknowledgement. Audit names use
+`Reaxium Admin`, as in Java's background worker. Rust stores error text rather than
+a JVM stack trace. If retry publication or error-record insertion fails, Rust
+preserves the original message rather than silently discarding it. Existing
+`traffic` and `messages` tables must be installed; no migration is applied.
+
+Regular tests verify envelopes, aliases, authentication and Java-compatible scalar
+conversion. An ignored integration test verifies queueing, missing-credential
+skipping, field mappings, date truncation, whole-batch duplicate rollback, and
+retry exhaustion/error persistence, cache TTL, and post-commit delivery failure
+against disposable services with a local mock WebSocket gateway:
+
+```sh
+BROADCAST_ENABLED=false \
+TEST_DATABASE_URL='mysql://TEST_USER:TEST_PASSWORD@127.0.0.1:3306/device_api_migration_test' \
+TEST_RABBITMQ_URL='amqp://guest:guest@127.0.0.1:5672/%2f' \
+TEST_REDIS_URL='redis://127.0.0.1:6379/15' \
+  cargo test -p device-api --test device_access -- --ignored --test-threads=1
+```
+
+Use a disposable Redis database and MySQL database named
+`device_api_migration_test`; fixtures rebuild traffic-related tables. Run database
+tests serially. Verify actual saved events using your unique trace ID:
+
+```sql
+SELECT * FROM traffic WHERE trace_id = 'bulk-access-test-001';
+SELECT id, title, topic, status, device_id FROM messages
+WHERE topic = 'DEVICE_ACCESS' ORDER BY id DESC LIMIT 10;
+```
+
+
+## JWT authentication
+
+All protected device API endpoints now require `Authorization: Bearer <access_token>`;
+Basic headers are rejected. Existing endpoint aliases and application error envelopes
+are preserved. The public greeting and private admin listener keep their existing behavior.
+
+Configure `REAXIUM_API_JWT_SECRET` with a random secret of at least 32 bytes, for example
+from `openssl rand -hex 32`. Use the same secret across API replicas and keep it separate
+from the API password. Local Compose passes this setting through; for Swarm add it to
+the application's Vault bundle before deploying. Changing it invalidates issued tokens.
+
+Request a token with `POST /api/auth/token`, `Content-Type: application/json`:
+
+```json
+{"username":"<Cloud user_login_name>","password":"<Cloud password>"}
+```
+
+A successful response is HTTP 200:
+
+```json
+{"access_token":"<signed JWT>","token_type":"Bearer","expires_in":3600}
+```
+
+Invalid credentials return HTTP 401; malformed JSON or missing fields return HTTP 400.
+Login queries the Cloud `user_access_data` table (singular, as mapped by
+ReaxiumCloud) using `user_login_name`, `access_type_id = 1`, and `status_id = 1`.
+The submitted password is verified against `user_hash_password` with bcrypt,
+including PHP's `$2y$` hashes. Passwords remain case sensitive; no plaintext
+fallback is used. Missing, invalid, or nonmatching hashes reject login.
+Database failures return HTTP 503 without issuing a token.
+
+The JWT subject is the matched Cloud `user_id`. Tokens use HS256 with validated
+expiration, issuer, audience and a nonempty subject. Obtain a new token before
+its one-hour expiry; there is no refresh token endpoint. Account/password changes
+affect subsequent logins; issued tokens remain valid until expiry or signing-secret
+rotation. The database account needs SELECT access to `user_access_data`.
+No configured login username/password or Basic authentication aliases are used.
+The signing secret continues to come from environment/Vault configuration.
+Outbound integrations use `DISPATCHER_BEARER_TOKEN`.
+Use HTTPS when sending credentials or bearer tokens outside localhost.
+
+Clients must obtain a token before calling protected endpoints. `test-api.sh` and
+the k6 route runner now perform this login automatically using the existing API
+`CLOUD_USERNAME`/`CLOUD_PASSWORD` inputs containing valid Cloud account credentials. Outbound dashboard/dispatcher authentication and the
+k6 web control panel's own Basic login are separate and retain their existing behavior.

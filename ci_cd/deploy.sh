@@ -12,6 +12,10 @@ deployment_exit() {
     if $diagnostics; then
       docker stack services "$stack" >&2 || true
       docker stack ps --no-trunc "$stack" >&2 || true
+      for component in driver-app-api driver-app-rabbitmq; do
+        echo "Recent logs: ${stack}_${component}" >&2
+        timeout 20s docker service logs --timestamps --since 5m --tail 80 "${stack}_${component}" >&2 || true
+      done
     fi
   fi
 }
@@ -51,7 +55,11 @@ fi
 version=${version:-$(tr -d '[:space:]' < VERSION)}
 [[ "$version" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || exit 1
 export CLIENT="$client" ENVIRONMENT="$environment" API_VERSION="$version"
-stage='validating monitoring configuration (Docker Compose 2.24+ required)'
+export VAULT_BASE_PATH="${VAULT_BASE_PATH:-reaxium_ci/device_api}"
+export VAULT_ADDR="${VAULT_ADDR:-https://vault.reaxium.com}"
+export VAULT_MOUNT="${VAULT_MOUNT:-kv}"
+export VAULT_KV_VERSION="${VAULT_KV_VERSION:-auto}"
+stage='checking monitoring files and Swarm deployment support'
 bash ci_cd/monitoring.sh check "$stack"
 stage='checking the Docker Swarm manager'
 if [[ $(docker info --format '{{.Swarm.LocalNodeState}}') == inactive ]]; then docker swarm init; fi
@@ -80,13 +88,39 @@ force_args=(); if $force; then force_args=(--force); fi
 if [[ "$mode" == app ]]; then
   stage="updating API service $service"
   docker service update --detach=true --with-registry-auth "${force_args[@]}" --image "$image" \
-    --env-add "CLIENT=$client" --env-add "ENVIRONMENT=$environment" "$service"
+    --env-add "CLIENT=$client" --env-add "ENVIRONMENT=$environment" \
+    --env-add "VAULT_BASE_PATH=$VAULT_BASE_PATH" \
+    --env-add "VAULT_ADDR=$VAULT_ADDR" --env-add "VAULT_MOUNT=$VAULT_MOUNT" \
+    --env-add "VAULT_KV_VERSION=$VAULT_KV_VERSION" "$service"
 else
   stage="pulling RabbitMQ image reaxiumapps/driver_app_api-rabbitmq:$version"
   docker pull "reaxiumapps/driver_app_api-rabbitmq:$version"
+  stage='updating RabbitMQ and Redis before the API'
+  diagnostics=true
+  docker stack deploy --with-registry-auth --resolve-image always -c ci_cd/docker-compose.dependencies.yml "$stack"
+  # No --prune: existing API tasks remain running during dependency updates.
+  dependencies_ready=false
+  for ((dependency_attempt=0;dependency_attempt<60;dependency_attempt++)); do
+    dependencies_ready=true
+    for component in driver-app-rabbitmq driver-app-redis; do
+      dependency="${stack}_${component}"
+      state=$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "$dependency")
+      case "$state" in rollback*|paused) echo "Dependency deployment failed: $dependency ($state)" >&2; exit 1 ;; esac
+      [[ -z "$state" || "$state" == completed ]] || dependencies_ready=false
+      container=$(docker ps -q --filter "label=com.docker.swarm.service.name=$dependency")
+      if [[ -z "$container" || "$container" == *$'\n'* ]]; then
+        dependencies_ready=false
+      elif [[ $(docker inspect --format '{{.State.Health.Status}}' "$container") != healthy ]]; then
+        dependencies_ready=false
+      fi
+    done
+    if $dependencies_ready; then break; fi
+    sleep 5
+  done
+  $dependencies_ready || { echo 'RabbitMQ/Redis did not become healthy within five minutes' >&2; exit 1; }
   stage="deploying stack $stack"
   docker stack deploy --with-registry-auth --resolve-image always -c ci_cd/docker-compose.swarm.yml "$stack"
-  if $force; then docker service update --detach=true --force "$service"; fi
+  # Defer forced recreation until the stack update has converged.
 fi
 stage="waiting for stack $stack to converge"
 diagnostics=true
@@ -103,6 +137,15 @@ for ((i=0;i<60;i++)); do
   done < <(docker stack services "$stack" --format '{{.Name}} {{.Replicas}}')
   actual=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service")
   if $ready && ((count >= 3)) && [[ "$actual" == "$image" || "$actual" == "$image@sha256:"* ]]; then
+    if [[ "$mode" == all ]] && $force; then
+      stage="forcing API recreation after stack convergence"
+      docker service update --detach=true --force "$service"
+      force=false
+      i=-1
+      stage="waiting for stack $stack to converge after forced recreation"
+      sleep 5
+      continue
+    fi
     stage='starting Prometheus and Grafana'
     bash ci_cd/monitoring.sh start "$stack"
     echo "Deployment ready: $stack version $version"; exit 0

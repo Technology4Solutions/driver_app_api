@@ -1,0 +1,129 @@
+{
+  "deviceStatus": {
+    "label": "Device status",
+    "path": "/device/DeviceStatus/update",
+    "namespace": "DeviceStatus",
+    "queued": true
+  },
+  "beginARoute": {
+    "label": "Begin a route",
+    "path": "/DeviceTraffic/beginARoute",
+    "namespace": "DeviceTraffic"
+  },
+  "endARoute": {
+    "label": "End a route",
+    "path": "/DeviceTraffic/endARoute",
+    "namespace": "DeviceTraffic"
+  },
+  "interruptARoute": {
+    "label": "Interrupt a route",
+    "path": "/DeviceTraffic/interruptARoute",
+    "namespace": "DeviceTraffic"
+  },
+  "sendTraffic": {
+    "label": "Send route traffic",
+    "path": "/DeviceTraffic/sendTraffic",
+    "namespace": "DeviceTraffic"
+  },
+  "beginAMergeRoute": {
+    "label": "Begin merged routes",
+    "path": "/DeviceTraffic/beginAMergeRoute",
+    "namespace": "DeviceTraffic"
+  },
+  "endAMergedRoute": {
+    "label": "End merged routes",
+    "path": "/DeviceTraffic/endAMergedRoute",
+    "namespace": "DeviceTraffic"
+  },
+  "interruptAMergedRoute": {
+    "label": "Interrupt merged routes",
+    "path": "/DeviceTraffic/interruptAMergedRoute",
+    "namespace": "DeviceTraffic"
+  },
+  "sendNotification": {
+    "label": "Send alarm notification",
+    "path": "/Alarm/sendNotification",
+    "namespace": "Notification"
+  },
+  "sendNextStopNotification": {
+    "label": "Next-stop notification",
+    "path": "/Alarm/sendNextStopNotification",
+    "namespace": "Notification"
+  },
+  "sendSkippedStopNotification": {
+    "label": "Skipped-stop notification",
+    "path": "/Alarm/sendSkippedStopNotification",
+    "namespace": "Notification"
+  },
+  "sendManualSkippedStopNotification": {
+    "label": "Manual skipped-stop notification",
+    "path": "/Alarm/sendManualSkippedStopNotification",
+    "namespace": "Notification"
+  },
+  "executeAnAccessOfAUserInABus": {
+    "label": "Passenger trip \u00b7 begin + access + end",
+    "path": "/UserAccess/executeAnAccessOfAUserInABus",
+    "namespace": "UserAccess",
+    "steps": [
+      "beginARoute",
+      "executeAnAccessOfAUserInABus",
+      "endARoute"
+    ]
+  },
+  "beginRouteAccess": {
+    "label": "Begin route + Access",
+    "steps": [
+      "beginARoute",
+      "executeAnAccessOfAUserInABus"
+    ]
+  },
+  "journey": {
+    "label": "Journey \u00b7 begin + end route",
+    "steps": [
+      "beginARoute",
+      "endARoute"
+    ]
+  },
+  "allServices": {
+    "label": "All 16 business services",
+    "steps": [
+      "deviceStatus",
+      "beginARoute",
+      "beginAMergeRoute",
+      "executeAnAccessOfAUserInABus",
+      "bulkUserAccess",
+      "sendNotification",
+      "sendNextStopNotification",
+      "sendSkippedStopNotification",
+      "sendManualSkippedStopNotification",
+      "sendTraffic",
+      "endARoute",
+      "interruptARoute",
+      "endAMergedRoute",
+      "interruptAMergedRoute",
+      "saveDeviceTrafficAttendance",
+      "saveTrafficAttendance"
+    ]
+  },
+  "saveDeviceTrafficAttendance": {
+    "label": "Device attendance event",
+    "path": "/api/Device/saveDeviceTrafficAttendance",
+    "namespace": "Device",
+    "category": "Attendance",
+    "queued": true
+  },
+  "saveTrafficAttendance": {
+    "label": "User attendance access",
+    "path": "/api/Device/saveTrafficAttendance",
+    "namespace": "UserAccess",
+    "category": "Attendance",
+    "queued": true
+  },
+  "bulkUserAccess": {
+    "label": "Bulk passenger access \u00b7 up to 10 passengers/request",
+    "path": "/api/DeviceAccess/bulkUserAccess",
+    "namespace": "BulkUserAccess",
+    "category": "Passenger access",
+    "queued": true
+  }
+}

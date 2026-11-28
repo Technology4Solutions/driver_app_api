@@ -8,7 +8,7 @@ Bash, curl, and Python 3. Rust is provided by Docker.
 
 ```bash
 ./run-and-install/build.sh
-# Edit .env with your database and shared API credentials.
+# Edit .env with your database settings, JWT signing secret, and dispatcher bearer token.
 ./run-and-install/run.sh
 ./run-and-install/logs.sh
 # Stop the local services when finished:
@@ -66,18 +66,17 @@ notification policies. Existing Prometheus rules in `monitoring/alerts.yml` rema
 separate and do not send these Slack notifications.
 
 On a deployment server, copy/run the same setup script and apply with
-`docker compose -f monitoring/compose.swarm.yaml up -d --force-recreate grafana`.
+`bash ci_cd/monitoring.sh start`.
 The webhook and generated rules are local to that server and are not committed.
 
 If using the SSH setup, keep your tunnel running in another terminal:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:3307:127.0.0.1:3306 \
-  -L 127.0.0.1:5555:127.0.0.1:5555 SSH_USER@SSH_SERVER
+  -L 127.0.0.1:3307:127.0.0.1:3306 SSH_USER@SSH_SERVER
 ```
 
-This example assumes MySQL and the ZeroMQ relay run on the SSH server. For other
+This example assumes MySQL runs on the SSH server. For other
 hosts, replace each forwarding destination with the address reachable from that server.
 
 ## API tests
@@ -97,9 +96,9 @@ cp run-and-install/device-status.example.json run-and-install/device-status.loca
 ./run-and-install/test-api.sh --device-status run-and-install/device-status.local.json
 ```
 
-Enter the same API username and password configured in `.env`. The password prompt
-is hidden. Alternatively, the script accepts already-exported `REAXIUM_API_USER`
-and `REAXIUM_API_PASSWORD` (or their `REAXIUM_API_BASIC_AUTH_*` aliases).
+Enter the username and password of an active Cloud database account. The password prompt
+is hidden. Alternatively, the script accepts already-exported `CLOUD_USERNAME`
+and `CLOUD_PASSWORD`.
 It deliberately does not execute `.env` as shell code.
 
 **The DeviceStatus test queues an update that can write to the configured database and broadcast to dashboards.**
@@ -148,7 +147,7 @@ then run:
 
 This writes `device_traffic` and `device_activity` and sends Vision/dashboard updates.
 Configure `VISION_UDP_DESTINATION` and `VISION_TIMEZONE` in `.env`; the dashboard
-uses `DEVICE_STATUS_ZMQ_ENDPOINT`. The script checks the response envelope, not just
+uses `DEVICES_API_EXPORT_DEVICE_STATUS_URL` with `DISPATCHER_BEARER_TOKEN`. The script checks the response envelope, not just
 HTTP 200. If the response says `database_saved: true`, do not resubmit the route start.
 
 To finish a route, use `--end-route json/end-route.example.json` (from this directory),
@@ -167,3 +166,12 @@ Multi-device datasets and concurrent HTTP/HTTPS tests are available in
 `python3 run-and-install/load-test/export-devices.py --limit 1000` from the project
 root; the exporter is read-only. The k6 runner performs real writes and requires
 an explicitly configured isolated test API URL and credentials.
+
+To interrupt a route and automatically drop off its remaining passengers:
+
+```bash
+./run-and-install/test-api.sh --interrupt-route run-and-install/json/interrupt-route.example.json
+```
+
+Run from the project root and replace example IDs, trace and date with test data.
+This uses the same credentials as `--end-route` and writes to the configured database.

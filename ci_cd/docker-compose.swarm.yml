@@ -2,8 +2,8 @@ version: '3.8'
 x-vault: &vault
   VAULT_ADDR: ${VAULT_ADDR:-https://vault.reaxium.com}
   VAULT_MOUNT: ${VAULT_MOUNT:-kv}
-  VAULT_KV_VERSION: ${VAULT_KV_VERSION:-2}
-  VAULT_BASE_PATH: ${VAULT_BASE_PATH:-reaxium_ci/driver_app_api}
+  VAULT_KV_VERSION: ${VAULT_KV_VERSION:-auto}
+  VAULT_BASE_PATH: ${VAULT_BASE_PATH:-reaxium_ci/device_api}
   CLIENT: ${CLIENT:?Set CLIENT}
   ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT}
 services:
@@ -11,7 +11,7 @@ services:
     image: reaxiumapps/driver_app_api:${API_VERSION:?Set API_VERSION}
     environment:
       <<: *vault
-      RUST_LOG: info
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     secrets: [VAULT_TOKEN]
     ports: ['8080:8080']
     networks: [my_reaxium_api_network]

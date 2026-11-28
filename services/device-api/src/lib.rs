@@ -1,7 +1,13 @@
+pub mod auth;
 pub mod database;
+pub mod device_access;
+pub mod device_attendance;
 pub mod device_status;
 pub mod device_traffic;
+mod json_body;
 pub mod telemetry;
+pub mod traffic_attendance;
+pub mod user_access;
 
 use axum::{middleware, routing::get, Router};
 use telemetry::Metrics;
@@ -9,6 +15,81 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
+        .route("/api/auth/token", axum::routing::post(auth::token))
+        .route("/api/DeviceAccess/bulkUserAccess", axum::routing::post(device_access::bulk_user_access))
+        .route("/device/DeviceAccess/bulkUserAccess", axum::routing::post(device_access::bulk_user_access))
+        .route(
+            "/api/Device/saveTrafficAttendance",
+            axum::routing::post(traffic_attendance::save),
+        )
+        .route(
+            "/api/Device/saveDeviceTrafficAttendance",
+            axum::routing::post(device_attendance::save),
+        )
+        .route(
+            "/UserAccess/executeAnAccessOfAUserInABus",
+            axum::routing::post(user_access::execute_access),
+        )
+        .route(
+            "/school_bus_cloud/UserAccess/executeAnAccessOfAUserInABus",
+            axum::routing::post(user_access::execute_access),
+        )
+        .route(
+            "/DeviceTraffic/interruptAMergedRoute",
+            axum::routing::post(device_traffic::interrupt_merged_route),
+        )
+        .route(
+            "/school_bus_cloud/DeviceTraffic/interruptAMergedRoute",
+            axum::routing::post(device_traffic::interrupt_merged_route),
+        )
+        .route(
+            "/DeviceTraffic/endAMergedRoute",
+            axum::routing::post(device_traffic::end_merged_route),
+        )
+        .route(
+            "/school_bus_cloud/DeviceTraffic/endAMergedRoute",
+            axum::routing::post(device_traffic::end_merged_route),
+        )
+        .route(
+            "/DeviceTraffic/beginAMergeRoute",
+            axum::routing::post(device_traffic::begin_merged_route),
+        )
+        .route(
+            "/school_bus_cloud/DeviceTraffic/beginAMergeRoute",
+            axum::routing::post(device_traffic::begin_merged_route),
+        )
+        .route(
+            "/Alarm/sendManualSkippedStopNotification",
+            axum::routing::post(device_traffic::send_manual_skipped_stop_notification),
+        )
+        .route(
+            "/school_bus_cloud/Alarm/sendManualSkippedStopNotification",
+            axum::routing::post(device_traffic::send_manual_skipped_stop_notification),
+        )
+        .route(
+            "/Alarm/sendSkippedStopNotification",
+            axum::routing::post(device_traffic::send_skipped_stop_notification),
+        )
+        .route(
+            "/school_bus_cloud/Alarm/sendSkippedStopNotification",
+            axum::routing::post(device_traffic::send_skipped_stop_notification),
+        )
+        .route(
+            "/Alarm/sendNextStopNotification",
+            axum::routing::post(device_traffic::send_next_stop_notification),
+        )
+        .route(
+            "/school_bus_cloud/Alarm/sendNextStopNotification",
+            axum::routing::post(device_traffic::send_next_stop_notification),
+        )
+        .route(
+            "/Alarm/sendNotification",
+            axum::routing::post(device_traffic::send_notification),
+        )
+        .route(
+            "/school_bus_cloud/Alarm/sendNotification",
+            axum::routing::post(device_traffic::send_notification),
+        )
         .route("/", get(|| async { "Hello, world!" }))
         .route(
             "/device/DeviceStatus/update",
@@ -33,6 +114,22 @@ pub fn router(metrics: Metrics) -> Router {
         .route(
             "/school_bus_cloud/DeviceTraffic/endARoute",
             axum::routing::post(device_traffic::end_route),
+        )
+        .route(
+            "/DeviceTraffic/interruptARoute",
+            axum::routing::post(device_traffic::interrupt_route),
+        )
+        .route(
+            "/school_bus_cloud/DeviceTraffic/interruptARoute",
+            axum::routing::post(device_traffic::interrupt_route),
+        )
+        .route(
+            "/DeviceTraffic/sendTraffic",
+            axum::routing::post(device_traffic::send_traffic),
+        )
+        .route(
+            "/school_bus_cloud/DeviceTraffic/sendTraffic",
+            axum::routing::post(device_traffic::send_traffic),
         )
         .layer(middleware::from_fn_with_state(metrics, telemetry::observe))
         .layer(TraceLayer::new_for_http())

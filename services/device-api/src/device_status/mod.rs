@@ -1,23 +1,21 @@
 pub(crate) mod broadcast;
 mod filter;
-mod http_broadcast;
+pub(crate) mod http_broadcast;
 pub(crate) mod model;
 pub mod queue;
 mod repository;
 
+use crate::json_body::LegacyJson;
 use axum::{extract::rejection::JsonRejection, http::HeaderMap, Extension, Json};
-use base64::{engine::general_purpose::STANDARD, Engine};
 pub use model::Update;
 use serde_json::{json, Value};
 use std::{env, sync::Arc, time::Duration};
-use subtle::ConstantTimeEq;
 
-/// Shared API credentials, using the same names and rotation aliases as ReaxiumCloud.
+/// JWT signing and outbound broadcast configuration.
 #[derive(Clone)]
 pub struct Config {
-    pub username: String,
-    pub password: String,
-    pub previous_password: String,
+    pub jwt_secret: String,
+    pub dispatcher_token: String,
     pub broadcast_enabled: bool,
     pub broadcast_endpoint: String,
     pub broadcast_timeout: Duration,
@@ -25,13 +23,6 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        fn first(names: &[&str]) -> String {
-            names
-                .iter()
-                .filter_map(|n| env::var(n).ok())
-                .find(|s| !s.is_empty())
-                .unwrap_or_default()
-        }
         let timeout: u64 = env::var("DEVICE_STATUS_BROADCAST_TIMEOUT_SECONDS")
             .unwrap_or_else(|_| "5".into())
             .parse()?;
@@ -45,42 +36,31 @@ impl Config {
             broadcast_enabled,
             "dashboard broadcast configuration loaded"
         );
+        let jwt_secret = env::var("REAXIUM_API_JWT_SECRET").unwrap_or_default();
+        if jwt_secret.len() < 32 {
+            return Err("REAXIUM_API_JWT_SECRET must contain at least 32 bytes".into());
+        }
+        let dispatcher_token = env::var("DISPATCHER_BEARER_TOKEN").unwrap_or_default();
+        let broadcast_endpoint =
+            env::var("DEVICES_API_EXPORT_DEVICE_STATUS_URL").unwrap_or_default();
+        if broadcast_enabled
+            && (dispatcher_token.trim().is_empty() || broadcast_endpoint.is_empty())
+        {
+            return Err(
+                "enabled dashboard broadcasts require URL and DISPATCHER_BEARER_TOKEN".into(),
+            );
+        }
         Ok(Self {
+            jwt_secret,
             broadcast_enabled,
-            username: first(&["REAXIUM_API_USER", "REAXIUM_API_BASIC_AUTH_USERNAME"]),
-            password: first(&["REAXIUM_API_PASSWORD", "REAXIUM_API_BASIC_AUTH_PASSWORD"]),
-            previous_password: first(&["REAXIUM_API_PASSWORD_PREVIOUS"]),
-            broadcast_endpoint: env::var("DEVICE_STATUS_ZMQ_ENDPOINT")
-                .unwrap_or_else(|_| "tcp://127.0.0.1:5555".into()),
+            dispatcher_token,
+            broadcast_endpoint,
             broadcast_timeout: Duration::from_secs(timeout),
         })
     }
 
     pub(crate) fn authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(header) = headers.get("authorization").and_then(|h| h.to_str().ok()) else {
-            return false;
-        };
-        let Some((scheme, encoded)) = header.split_once(' ') else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("basic") {
-            return false;
-        }
-        let Ok(bytes) = STANDARD.decode(encoded.trim()) else {
-            return false;
-        };
-        let Some(colon) = bytes.iter().position(|b| *b == b':') else {
-            return false;
-        };
-        let user = &bytes[..colon];
-        let password = &bytes[colon + 1..];
-        let user_matches =
-            !self.username.is_empty() & bool::from(user.ct_eq(self.username.as_bytes()));
-        let current =
-            !self.password.is_empty() & bool::from(password.ct_eq(self.password.as_bytes()));
-        let previous = !self.previous_password.is_empty()
-            & bool::from(password.ct_eq(self.previous_password.as_bytes()));
-        user_matches & (current | previous)
+        crate::auth::authorized(self, headers)
     }
 }
 
@@ -95,8 +75,9 @@ pub async fn update(
     publisher: Option<Extension<queue::Publisher>>,
     Extension(config): Extension<Arc<Config>>,
     headers: HeaderMap,
-    body: Result<Json<Value>, JsonRejection>,
+    body: Result<LegacyJson, JsonRejection>,
 ) -> (axum::http::StatusCode, Json<Value>) {
+    tracing::info!("device status request received");
     // Legacy clients inspect the envelope code, including for failures (HTTP 200).
     if !config.authorized(&headers) {
         tracing::warn!("device status rejected: invalid authentication; no data written");
@@ -105,12 +86,26 @@ pub async fn update(
             response(3, "Invalid Authentication"),
         );
     }
-    let Ok(Json(body)) = body else {
-        tracing::warn!("device status rejected: invalid JSON; no data written");
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            response(500, "Error reporting device status"),
-        );
+    let body = match body {
+        Ok(LegacyJson(body)) => body,
+        Err(error) => {
+            let rejection = match &error {
+                JsonRejection::MissingJsonContentType(_) => "missing_or_invalid_content_type",
+                JsonRejection::JsonSyntaxError(_) => "invalid_json_syntax",
+                JsonRejection::JsonDataError(_) => "invalid_json_data",
+                JsonRejection::BytesRejection(_) => "body_read_or_size_limit",
+                _ => "unknown_json_rejection",
+            };
+            tracing::warn!(
+                rejection,
+                status = error.status().as_u16(),
+                "device status rejected: invalid JSON; no data written"
+            );
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                response(500, "Error reporting device status"),
+            );
+        }
     };
     let Some(parameters) = body.get("ReaxiumParameters") else {
         tracing::warn!("device status rejected: missing ReaxiumParameters; no data written");
@@ -130,17 +125,22 @@ pub async fn update(
             response(500, "Error reporting device status"),
         );
     };
+    tracing::info!("device status payload validated");
     let Some(Extension(publisher)) = publisher else {
+        tracing::warn!("device status queue publisher unavailable; no message queued");
         return (
             axum::http::StatusCode::BAD_REQUEST,
             response(500, "Error reporting device status"),
         );
     };
     match publisher.publish(&body).await {
-        Ok(()) => (
-            axum::http::StatusCode::OK,
-            response(0, "Device Status queued"),
-        ),
+        Ok(()) => {
+            tracing::info!("device status message queued; database processing is asynchronous");
+            (
+                axum::http::StatusCode::OK,
+                response(0, "Device Status queued"),
+            )
+        }
         Err(error) => {
             tracing::error!(%error, "Error queueing Device Status");
             (
