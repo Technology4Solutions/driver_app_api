@@ -4,7 +4,7 @@ mod repository;
 
 use crate::device_status::{response, Config};
 use crate::json_body::LegacyJson;
-use axum::{extract::rejection::JsonRejection, http::HeaderMap, Extension, Json};
+use axum::{extract::rejection::JsonRejection, Extension, Json};
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
 use std::sync::Arc;
@@ -12,16 +12,12 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[tracing::instrument(skip_all)]
 pub async fn execute_access(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
     tracing::info!("user access request received");
-    if !config.authorized(&headers) {
-        tracing::warn!(reason = "authentication", "user access request rejected");
-        return response(3, "Invalid Authentication");
-    }
     let body = match body {
         Ok(LegacyJson(body)) => body,
         Err(error) => {

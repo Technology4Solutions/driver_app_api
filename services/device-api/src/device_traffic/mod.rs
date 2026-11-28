@@ -8,7 +8,7 @@ mod vision;
 
 use crate::device_status::{response, Config};
 use crate::json_body::LegacyJson;
-use axum::{extract::rejection::JsonRejection, http::HeaderMap, Extension, Json};
+use axum::{extract::rejection::JsonRejection, Extension, Json};
 pub use model::BeginRoute;
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
@@ -57,117 +57,100 @@ impl Action {
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn begin_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::Begin).await
+    handle(pool, config, vision, body, Action::Begin).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn end_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::End).await
+    handle(pool, config, vision, body, Action::End).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn interrupt_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::Interrupt).await
+    handle(pool, config, vision, body, Action::Interrupt).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn send_traffic(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::Send(0)).await
+    handle(pool, config, vision, body, Action::Send(0)).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn send_notification(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::Notification(0)).await
+    handle(pool, config, vision, body, Action::Notification(0)).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn send_next_stop_notification(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::NextStop).await
+    handle(pool, config, vision, body, Action::NextStop).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn send_skipped_stop_notification(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::SkippedStop).await
+    handle(pool, config, vision, body, Action::SkippedStop).await
 }
 
 #[tracing::instrument(skip_all, fields(request_id=NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)))]
 pub async fn send_manual_skipped_stop_notification(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
 ) -> Json<Value> {
-    handle(
-        pool,
-        config,
-        vision,
-        headers,
-        body,
-        Action::ManualSkippedStop,
-    )
-    .await
+    handle(pool, config, vision, body, Action::ManualSkippedStop).await
 }
 
 async fn handle(
     pool: MySqlPool,
     config: Arc<Config>,
     vision: Arc<VisionConfig>,
-    headers: HeaderMap,
     body: Result<LegacyJson, JsonRejection>,
     action: Action,
 ) -> Json<Value> {
     tracing::info!(?action, "route traffic request received");
-    if !config.authorized(&headers) {
-        tracing::warn!(
-            ?action,
-            reason = "authentication",
-            "route traffic request rejected"
-        );
-        return response(3, "Invalid Authentication");
-    }
     let body = match body {
         Ok(LegacyJson(body)) => body,
         Err(error) => {

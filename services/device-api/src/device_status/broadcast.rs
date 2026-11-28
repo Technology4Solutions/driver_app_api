@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{mysql::MySqlRow, Column, MySqlPool, Row, TypeInfo, ValueRef};
 
@@ -24,7 +24,9 @@ pub(crate) fn row_json(row: MySqlRow) -> Result<Value, sqlx::Error> {
                 "DOUBLE" => json!(row.try_get::<f64, _>(i)?),
                 "DECIMAL" => json!(row.try_get::<sqlx::types::BigDecimal, _>(i)?.to_string()),
                 "DATETIME" | "TIMESTAMP" => json!(row
-                    .try_get::<NaiveDateTime, _>(i)?
+                    // SQLx connections use UTC. DateTime<Utc> accepts both SQL
+                    // temporal types; NaiveDateTime only accepts DATETIME.
+                    .try_get::<DateTime<Utc>, _>(i)?
                     .format("%Y-%m-%dT%H:%M:%S+00:00")
                     .to_string()),
                 "DATE" => json!(row.try_get::<NaiveDate, _>(i)?.to_string()),
@@ -64,7 +66,10 @@ pub(crate) async fn send(config: &super::Config, content: &Value) -> Result<(), 
         .user_agent("DeviceApiWebSocketClient/1.0")
         .build()?
         .post(&config.broadcast_endpoint)
-        .bearer_auth(&config.dispatcher_token)
+        .basic_auth(
+            &config.dispatcher_username,
+            Some(&config.dispatcher_password),
+        )
         .json(&json!({"ReaxiumParameters":{"WebSocketPusher":{"content":content}}}))
         .send()
         .await?
@@ -87,7 +92,47 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn http_dispatch_uses_bearer_token_and_checks_gateway_result() {
+    #[ignore = "requires TEST_DATABASE_URL pointing to disposable MySQL /device_api_security_test"]
+    async fn row_json_decodes_datetime_and_timestamp_in_utc() {
+        let url = std::env::var("TEST_DATABASE_URL").unwrap();
+        assert!(url.ends_with("/device_api_security_test"));
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query("CREATE TEMPORARY TABLE broadcast_temporal_fixture (updated_at TIMESTAMP(6) NULL, event_at DATETIME(6) NULL, empty_timestamp TIMESTAMP NULL, empty_datetime DATETIME NULL)")
+            .execute(&mut *connection).await.unwrap();
+        sqlx::query("SET time_zone = '+02:00'")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO broadcast_temporal_fixture VALUES ('2026-11-28 13:30:03.123456','2026-11-28 11:30:03.654321',NULL,NULL)")
+            .execute(&mut *connection).await.unwrap();
+        sqlx::query("SET time_zone = '+00:00'")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let row = sqlx::query("SELECT * FROM broadcast_temporal_fixture")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(row.column("updated_at").type_info().name(), "TIMESTAMP");
+        assert_eq!(row.column("event_at").type_info().name(), "DATETIME");
+        assert_eq!(
+            row_json(row).unwrap(),
+            json!({
+                "updated_at":"2026-11-28T11:30:03+00:00",
+                "event_at":"2026-11-28T11:30:03+00:00",
+                "empty_timestamp":null,
+                "empty_datetime":null
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn http_dispatch_uses_basic_auth_and_checks_gateway_result() {
         for (status, body, succeeds) in [
             (StatusCode::OK, json!({"ReaxiumResponse":{"code":0}}), true),
             (StatusCode::OK, json!({"ReaxiumResponse":{"code":3}}), false),
@@ -108,7 +153,8 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let config = super::super::Config {
                 jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-                dispatcher_token: "test-dispatcher-token".into(),
+                dispatcher_username: "dispatcher".into(),
+                dispatcher_password: "password".into(),
                 broadcast_enabled: true,
                 broadcast_endpoint: format!("http://{}/dispatch", listener.local_addr().unwrap()),
                 broadcast_timeout: Duration::from_secs(5),
@@ -119,7 +165,10 @@ mod tests {
             let content = json!({"device_id":935,"traffic_label":"ROUTE_MAJOR_TRAFFIC"});
             assert_eq!(send(&config, &content).await.is_ok(), succeeds);
             let (headers, request) = receiver.recv().await.unwrap();
-            assert_eq!(headers["authorization"], "Bearer test-dispatcher-token");
+            assert_eq!(
+                headers["authorization"],
+                "Basic ZGlzcGF0Y2hlcjpwYXNzd29yZA=="
+            );
             assert_eq!(
                 request,
                 json!({"ReaxiumParameters":{"WebSocketPusher":{"content":content}}})

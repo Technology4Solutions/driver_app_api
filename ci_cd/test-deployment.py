@@ -57,6 +57,40 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(module.ConfigurationError, 'REAXIUM_API_JWT_SECRET'):
                 module.configuration({'ENVIRONMENT': 'DEV'}, dict(self.bundle(), REAXIUM_API_JWT_SECRET=secret), 'api')
 
+    def test_enabled_dashboard_broadcast_requires_basic_credentials(self):
+        for missing in ('DISPATCHER_USERNAME', 'DISPATCHER_PASSWORD'):
+            bundle = self.bundle()
+            bundle['BROADCAST_ENABLED'] = True
+            bundle['DEVICES_API_EXPORT_DEVICE_STATUS_URL'] = 'https://backend.test/WebSocketPusher/dispatch'
+            del bundle[missing]
+            with self.assertRaisesRegex(module.ConfigurationError, missing):
+                module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
+
+    def test_dashboard_broadcast_default_blank_and_boolean_values(self):
+        for value, expected in [(None, 'true'), ('', 'true'), (True, 'true'),
+                                ('true', 'true'), (False, 'false'), ('false', 'false')]:
+            bundle = dict(self.bundle(), BROADCAST_ENABLED=value,
+                          DEVICES_API_EXPORT_DEVICE_STATUS_URL='https://backend.test/dispatch')
+            result = module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
+            self.assertEqual(result['BROADCAST_ENABLED'], expected)
+        for value in ('TRUE', 'yes', '1', 'invalid'):
+            with self.assertRaisesRegex(module.ConfigurationError, 'BROADCAST_ENABLED'):
+                module.configuration({'ENVIRONMENT': 'DEV'}, dict(self.bundle(), BROADCAST_ENABLED=value), 'api')
+
+    def test_disabled_dashboard_broadcast_does_not_require_dispatcher_settings(self):
+        bundle = self.bundle()
+        for key in ('DEVICES_API_EXPORT_DEVICE_STATUS_URL', 'DISPATCHER_USERNAME', 'DISPATCHER_PASSWORD'):
+            bundle.pop(key, None)
+        result = module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
+        self.assertEqual(result['BROADCAST_ENABLED'], 'false')
+
+    def test_legacy_broadcast_setting_is_ignored(self):
+        bundle = dict(self.bundle(), DASHBOARD_BROADCAST_ENABLED=True)
+        bundle.pop('DISPATCHER_PASSWORD')
+        result = module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
+        self.assertEqual(result['BROADCAST_ENABLED'], 'false')
+        self.assertNotIn('DASHBOARD_BROADCAST_ENABLED', result)
+
     def test_shared_vault_path_and_override(self):
         for mode in ('api', 'rabbitmq'):
             for environment in ('DEV', 'PROD'):
@@ -80,9 +114,10 @@ class ConfigurationTests(unittest.TestCase):
     def bundle(self):
         return dict(SCHOOL_BUS_DATASOURCE_URL='jdbc:mysql://db:3307/school_bus?useSSL=false',
                     SCHOOL_BUS_DATASOURCE_USERNAME='test', SCHOOL_BUS_DATASOURCE_PASSWORD='test',
-                    DISPATCHER_BEARER_TOKEN='test-dispatcher-token',
+                    DISPATCHER_USERNAME='dispatcher', DISPATCHER_PASSWORD='password',
+                    BROADCAST_ENABLED=False,
                     REAXIUM_API_JWT_SECRET='test-signing-secret-at-least-32-bytes',
-                    RABBITMQ_USER='a@b', RABBITMQ_PASSWORD='a/b:c', BROADCAST_ENABLED=False)
+                    RABBITMQ_USER='a@b', RABBITMQ_PASSWORD='a/b:c')
 
     def test_kv_detection_matches_java_with_wrapped_metadata_support(self):
         for payload, expected in [({'options': {'version': '2'}}, '2'),
@@ -122,9 +157,10 @@ class ConfigurationTests(unittest.TestCase):
         bundle['DEVICES_API_EXPORT_DEVICE_STATUS_URL'] = 'https://backend.test/WebSocketPusher/dispatch'
         result = module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
         self.assertEqual(result['BROADCAST_ENABLED'], 'true')
-        self.assertEqual(result['DISPATCHER_BEARER_TOKEN'], 'test-dispatcher-token')
-        del bundle['DISPATCHER_BEARER_TOKEN']
-        with self.assertRaisesRegex(module.ConfigurationError, 'DISPATCHER_BEARER_TOKEN'):
+        self.assertEqual(result['DISPATCHER_USERNAME'], 'dispatcher')
+        self.assertEqual(result['DISPATCHER_PASSWORD'], 'password')
+        del bundle['DISPATCHER_PASSWORD']
+        with self.assertRaisesRegex(module.ConfigurationError, 'DISPATCHER_PASSWORD'):
             module.configuration({'ENVIRONMENT': 'DEV'}, bundle, 'api')
 
     def test_rejects_missing_broker_secret_and_ignores_executable_settings(self):

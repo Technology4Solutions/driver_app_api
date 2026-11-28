@@ -1,4 +1,6 @@
+mod access_control;
 pub mod auth;
+mod auth_sessions;
 pub mod database;
 pub mod device_access;
 pub mod device_attendance;
@@ -15,9 +17,14 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
-        .route("/api/auth/token", axum::routing::post(auth::token))
-        .route("/api/DeviceAccess/bulkUserAccess", axum::routing::post(device_access::bulk_user_access))
-        .route("/device/DeviceAccess/bulkUserAccess", axum::routing::post(device_access::bulk_user_access))
+        .route(
+            "/api/DeviceAccess/bulkUserAccess",
+            axum::routing::post(device_access::bulk_user_access),
+        )
+        .route(
+            "/device/DeviceAccess/bulkUserAccess",
+            axum::routing::post(device_access::bulk_user_access),
+        )
         .route(
             "/api/Device/saveTrafficAttendance",
             axum::routing::post(traffic_attendance::save),
@@ -90,7 +97,6 @@ pub fn router(metrics: Metrics) -> Router {
             "/school_bus_cloud/Alarm/sendNotification",
             axum::routing::post(device_traffic::send_notification),
         )
-        .route("/", get(|| async { "Hello, world!" }))
         .route(
             "/device/DeviceStatus/update",
             axum::routing::post(device_status::update),
@@ -131,6 +137,21 @@ pub fn router(metrics: Metrics) -> Router {
             "/school_bus_cloud/DeviceTraffic/sendTraffic",
             axum::routing::post(device_traffic::send_traffic),
         )
+        .route(
+            "/api/auth/logout",
+            axum::routing::post(auth_sessions::logout),
+        )
+        .route(
+            "/api/auth/logout-all",
+            axum::routing::post(auth_sessions::logout_all),
+        )
+        .route_layer(middleware::from_fn(access_control::guard))
+        .route("/", get(|| async { "Hello, world!" }))
+        .route("/api/auth/token", axum::routing::post(auth::token))
+        .route(
+            "/api/auth/refresh",
+            axum::routing::post(auth_sessions::refresh),
+        )
         .layer(middleware::from_fn_with_state(metrics, telemetry::observe))
         .layer(TraceLayer::new_for_http())
 }
@@ -159,3 +180,6 @@ pub fn admin_router(metrics: Metrics) -> Router {
             }),
         )
 }
+
+#[cfg(test)]
+mod security_tests;

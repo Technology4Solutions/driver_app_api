@@ -3,7 +3,7 @@ use crate::device_status::Config;
 use axum::{
     extract::rejection::JsonRejection,
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
     Extension, Json,
 };
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 const ISSUER: &str = "driver_app_api";
 const AUDIENCE: &str = "driver_app_api";
-pub const TOKEN_LIFETIME_SECONDS: u64 = 3600;
+pub const TOKEN_LIFETIME_SECONDS: u64 = 900;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Claims {
     sub: String,
+    sid: String,
     iss: String,
     aud: String,
     iat: u64,
@@ -31,12 +32,17 @@ pub struct Credentials {
 }
 
 /// Issue a token for a database user after successful password verification.
-pub fn issue_token(config: &Config, subject: &str) -> Result<String, jsonwebtoken::errors::Error> {
+pub fn issue_token(
+    config: &Config,
+    subject: &str,
+    session_id: &str,
+) -> Result<String, jsonwebtoken::errors::Error> {
     let now = jsonwebtoken::get_current_timestamp();
     encode(
         &Header::new(Algorithm::HS256),
         &Claims {
             sub: subject.into(),
+            sid: session_id.into(),
             iss: ISSUER.into(),
             aud: AUDIENCE.into(),
             iat: now,
@@ -46,38 +52,44 @@ pub fn issue_token(config: &Config, subject: &str) -> Result<String, jsonwebtoke
     )
 }
 
-pub(crate) fn authorized(config: &Config, headers: &HeaderMap) -> bool {
-    if config.jwt_secret.len() < 32 {
-        return false;
+#[cfg(test)]
+fn authorized(config: &Config, headers: &HeaderMap) -> bool {
+    identity(config, headers).is_some()
+}
+
+pub(crate) fn identity(
+    config: &Config,
+    headers: &HeaderMap,
+) -> Option<crate::auth_sessions::Identity> {
+    if config.jwt_secret.len() < 32 || headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
+        return None;
     }
-    let Some(value) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    let Some((scheme, token)) = value.split_once(' ') else {
-        return false;
-    };
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
-        return false;
+        return None;
     }
     let mut validation = Validation::new(Algorithm::HS256);
     validation.leeway = 0;
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     validation.set_issuer(&[ISSUER]);
     validation.set_audience(&[AUDIENCE]);
-    decode::<Claims>(
+    let claims = decode::<Claims>(
         token,
         &DecodingKey::from_secret(config.jwt_secret.as_bytes()),
         &validation,
     )
-    .map(|data| {
-        !data.claims.sub.is_empty()
-            && data.claims.exp > jsonwebtoken::get_current_timestamp()
-            && data.claims.iat <= jsonwebtoken::get_current_timestamp()
+    .ok()?
+    .claims;
+    let now = jsonwebtoken::get_current_timestamp();
+    let user_id = claims.sub.parse::<i64>().ok().filter(|id| *id > 0)?;
+    if claims.sid.is_empty() || claims.exp <= now || claims.iat > now {
+        return None;
+    }
+    Some(crate::auth_sessions::Identity {
+        user_id,
+        session_id: claims.sid,
     })
-    .unwrap_or(false)
 }
 
 /// Verify PHP PASSWORD_BCRYPT hashes, including the $2y$ prefix.
@@ -88,18 +100,18 @@ fn password_matches(password: &str, hash: &str) -> bool {
 async fn authenticate(
     pool: &sqlx::MySqlPool,
     credentials: Credentials,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Option<(i64, i64, String)>, sqlx::Error> {
     if credentials.username.is_empty() || credentials.password.is_empty() {
         return Ok(None);
     }
-    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT user_id, user_hash_password FROM user_access_data WHERE user_login_name = ? AND access_type_id = 1 AND status_id = 1"
+    let rows: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT a.user_id, a.user_access_data_id, a.user_hash_password FROM user_access_data a JOIN users u ON u.user_id=a.user_id WHERE a.user_login_name = ? AND a.access_type_id = 1 AND a.status_id = 1 AND u.status_id=1"
     ).bind(&credentials.username).fetch_all(pool).await?;
     // bcrypt is CPU intensive; keep it off the async executor.
     tokio::task::spawn_blocking(move || {
-        rows.into_iter().find_map(|(id, hash)| {
+        rows.into_iter().find_map(|(id, credential_id, hash)| {
             hash.filter(|hash| password_matches(&credentials.password, hash))
-                .map(|_| id.to_string())
+                .map(|hash| (id, credential_id, hash))
         })
     })
     .await
@@ -119,20 +131,33 @@ pub async fn token(
         ),
         Ok(Json(credentials)) => {
             let authenticated = match pool {
-                Some(Extension(pool)) => authenticate(&pool, credentials).await,
+                Some(Extension(ref pool)) => authenticate(pool, credentials).await,
                 None => Err(sqlx::Error::PoolClosed),
             };
             match authenticated {
-                Ok(Some(subject)) => match issue_token(&config, &subject) {
-                    Ok(token) => (
-                        StatusCode::OK,
-                        json!({"access_token": token, "token_type": "Bearer", "expires_in": TOKEN_LIFETIME_SECONDS}),
-                    ),
-                    Err(_) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({"error": "token_creation_failed"}),
-                    ),
-                },
+                Ok(Some((user_id, credential_id, hash))) => {
+                    let Some(Extension(pool)) = pool else {
+                        unreachable!()
+                    };
+                    match crate::auth_sessions::create(
+                        &pool,
+                        &config,
+                        user_id,
+                        credential_id,
+                        &hash,
+                    )
+                    .await
+                    {
+                        Ok(body) => (StatusCode::OK, body),
+                        Err(_) => {
+                            tracing::error!("session creation unavailable");
+                            (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                json!({"error":"authentication_unavailable"}),
+                            )
+                        }
+                    }
+                }
                 Ok(None) => (
                     StatusCode::UNAUTHORIZED,
                     json!({"error": "invalid_credentials"}),
@@ -147,15 +172,7 @@ pub async fn token(
             }
         }
     };
-    (
-        result.0,
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::PRAGMA, "no-cache"),
-        ],
-        Json(result.1),
-    )
-        .into_response()
+    crate::auth_sessions::response(result.0, result.1)
 }
 #[cfg(test)]
 mod tests {
@@ -167,7 +184,8 @@ mod tests {
     fn config() -> Config {
         Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: false,
             broadcast_endpoint: String::new(),
             broadcast_timeout: std::time::Duration::from_secs(1),
@@ -205,15 +223,24 @@ mod tests {
         }
     }
     #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL pointing to a disposable MySQL database"]
+    #[ignore = "requires TEST_DATABASE_URL and REDIS_URL pointing to disposable MySQL/Redis"]
     async fn cloud_database_login() {
         let pool = sqlx::mysql::MySqlPoolOptions::new()
             .max_connections(1)
             .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
             .await
             .unwrap();
-        sqlx::query("CREATE TEMPORARY TABLE user_access_data (user_id BIGINT, user_login_name VARCHAR(255), user_hash_password VARCHAR(255), access_type_id INT, status_id INT)")
+        sqlx::query("CREATE TEMPORARY TABLE user_access_data (user_access_data_id BIGINT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT, user_login_name VARCHAR(255), user_hash_password VARCHAR(255), access_type_id INT, status_id INT)")
             .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMPORARY TABLE users (user_id BIGINT PRIMARY KEY,status_id INT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO users VALUES (42,1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
         let hash = "$2y$10$EmXR4xQ7A7rIelsn3DN5vu1VHJIITtFmffyL7Ilz6zWhfxcl.QFdq";
         for (name, hash, kind, status) in [
             ("active", hash, 1, 1),
@@ -221,7 +248,7 @@ mod tests {
             ("card", hash, 2, 1),
             ("broken", "bad hash", 1, 1),
         ] {
-            sqlx::query("INSERT INTO user_access_data VALUES (42, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO user_access_data (user_id,user_login_name,user_hash_password,access_type_id,status_id) VALUES (42, ?, ?, ?, ?)")
                 .bind(name)
                 .bind(hash)
                 .bind(kind)
@@ -274,7 +301,7 @@ mod tests {
         let config = config();
         assert!(!accepts(&config, "Basic YXBpOmN1cnJlbnQ6cGFzc3dvcmQ="));
         assert!(!accepts(&config, "Bearer invalid"));
-        let token = issue_token(&config, "42").unwrap();
+        let token = issue_token(&config, "42", "test-session").unwrap();
         assert!(accepts(&config, &format!("bearer {token}")));
         assert!(!accepts(&config, &format!("Bearer {token}x")));
         let mut other = config.clone();
@@ -283,6 +310,7 @@ mod tests {
         let now = jsonwebtoken::get_current_timestamp();
         let good = Claims {
             sub: "42".into(),
+            sid: "test-session".into(),
             iss: ISSUER.into(),
             aud: AUDIENCE.into(),
             iat: now,

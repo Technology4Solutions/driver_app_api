@@ -36,3 +36,79 @@ impl<S: Send + Sync> FromRequest<S> for LegacyJson {
         Ok(Self(value))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        http::{Request, StatusCode},
+        routing::post,
+        Router,
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn legacy_headers_preserve_json_syntax_and_body_size_limits() {
+        let app = Router::new().route(
+            "/",
+            post(|LegacyJson(value): LegacyJson| async move { Json(value) }),
+        );
+        for headers in [
+            vec!["application/json; charset=UTF-8"],
+            vec![
+                "application/json; charset=UTF-8",
+                "application/json; charset=utf-8",
+            ],
+            vec!["application/json; charset=UTF-8, application/json; charset=utf-8"],
+        ] {
+            let mut request = Request::post("/");
+            for header in headers {
+                request = request.header("content-type", header);
+            }
+            assert_eq!(
+                app.clone()
+                    .oneshot(request.body(axum::body::Body::from("{}")).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        for (content_type, body, status) in [
+            (
+                "application/json, application/json",
+                "{".into(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "application/json, text/plain",
+                "{}".into(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "text/plain",
+                "{}".into(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "application/json, application/json",
+                " ".repeat(2 * 1024 * 1024 + 1),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            assert_eq!(
+                app.clone()
+                    .oneshot(
+                        Request::post("/")
+                            .header("content-type", content_type)
+                            .body(axum::body::Body::from(body))
+                            .unwrap()
+                    )
+                    .await
+                    .unwrap()
+                    .status(),
+                status
+            );
+        }
+    }
+}

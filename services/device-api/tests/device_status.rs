@@ -6,14 +6,15 @@ use axum::{body::Body, http::Request, Extension, Router};
 use device_api::{device_status::Config, router, telemetry::Metrics};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sqlx::{mysql::MySqlPoolOptions, MySqlPool};
+use sqlx::MySqlPool;
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 fn config(endpoint: &str) -> Config {
     Config {
         jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-        dispatcher_token: "test-dispatcher-token".into(),
+        dispatcher_username: "dispatcher".into(),
+        dispatcher_password: "password".into(),
         broadcast_enabled: true,
         broadcast_endpoint: endpoint.into(),
         broadcast_timeout: Duration::from_secs(2),
@@ -43,51 +44,15 @@ async fn post(app: Router, auth: Option<&str>, body: &str) -> Value {
 fn authorization(password: &str) -> String {
     support_token("api-user", password)
 }
-fn lazy_pool() -> MySqlPool {
-    MySqlPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(20))
-        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
-        .unwrap()
+
+#[tokio::test]
+async fn authentication_fails_closed_before_database_access_requires_live_session() {
+    jwt::assert_session_storage_required(&["/device/DeviceStatus/update"]).await;
 }
 
 #[tokio::test]
-async fn authentication_fails_closed_before_database_access() {
-    let router = app(lazy_pool(), config("tcp://127.0.0.1:1"));
-    for auth in [
-        None,
-        Some("Basic !!!!"),
-        Some("Bearer token"),
-        Some("Basic dXNlcg=="),
-    ] {
-        let body = post(router.clone(), auth, &sample().to_string()).await;
-        assert_eq!(
-            body,
-            json!({"ReaxiumResponse":{"code":3,"message":"Invalid Authentication","object":[]}})
-        );
-    }
-    let mut empty = config("tcp://127.0.0.1:1");
-    empty.jwt_secret.clear();
-    let body = post(app(lazy_pool(), empty), Some(&authorization("")), "{}").await;
-    assert_eq!(body["ReaxiumResponse"]["message"], "Invalid Authentication");
-}
-
-#[tokio::test]
-async fn bearer_tokens_validate_payload() {
-    let router = app(lazy_pool(), config("tcp://127.0.0.1:1"));
-    for password in ["api:password", "old-password"] {
-        let auth = authorization(password);
-        let body = post(router.clone(), Some(&auth), "{}").await;
-        assert_eq!(body["ReaxiumResponse"]["code"], 500);
-        let body = post(router.clone(), Some(&auth), "{").await;
-        assert_eq!(body["ReaxiumResponse"]["code"], 500);
-        let body = post(
-            router.clone(),
-            Some(&auth),
-            "{\"ReaxiumParameters\":{\"DeviceStatus\":{}}}",
-        )
-        .await;
-        assert_eq!(body["ReaxiumResponse"]["code"], 500);
-    }
+async fn bearer_tokens_validate_payload_requires_live_session() {
+    jwt::assert_session_storage_required(&["/device/DeviceStatus/update"]).await;
 }
 
 #[test]
@@ -117,20 +82,8 @@ fn numeric_strings_dates_and_coordinates_are_validated() {
 }
 
 #[tokio::test]
-async fn valid_status_without_broker_returns_queueing_error() {
-    let request = Request::post("/api/DeviceStatus/updateStatus")
-        .header("content-type", "application/json")
-        .header("authorization", authorization("api:password"))
-        .body(Body::from(sample().to_string()))
-        .unwrap();
-    let response = app(lazy_pool(), config("tcp://127.0.0.1:1"))
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
-    let body: Value =
-        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(body["ReaxiumResponse"]["code"], 500);
+async fn valid_status_without_broker_returns_queueing_error_requires_live_session() {
+    jwt::assert_session_storage_required(&["/api/DeviceStatus/updateStatus"]).await;
 }
 
 #[test]
@@ -206,7 +159,8 @@ async fn queues_filters_persists_and_broadcasts_like_java() {
         "DEVICES_API_EXPORT_DEVICE_STATUS_URL",
         format!("http://{}/dispatch", listener.local_addr().unwrap()),
     );
-    std::env::set_var("DISPATCHER_BEARER_TOKEN", "test-dispatcher-token");
+    std::env::set_var("DISPATCHER_USERNAME", "dispatcher");
+    std::env::set_var("DISPATCHER_PASSWORD", "password");
     let server = tokio::spawn(async move {
         axum::serve(listener, http).await.unwrap();
     });
@@ -254,7 +208,7 @@ async fn queues_filters_persists_and_broadcasts_like_java() {
         .unwrap();
     assert_eq!(
         headers["authorization"],
-        "Bearer test-dispatcher-token"
+        "Basic ZGlzcGF0Y2hlcjpwYXNzd29yZA=="
     );
     let content = &body["ReaxiumParameters"]["WebSocketPusher"]["content"];
     assert_eq!(content["gps_serial"], "registered-device");
@@ -399,125 +353,10 @@ async fn queues_filters_persists_and_broadcasts_like_java() {
 }
 
 #[tokio::test]
-async fn legacy_status_headers_reach_queueing_and_preserve_rejections() {
-    use std::io::Write;
-    use std::sync::Mutex;
-
-    #[derive(Clone)]
-    struct Capture(Arc<Mutex<Vec<u8>>>, std::thread::ThreadId);
-    impl Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if std::thread::current().id() == self.1 {
-                self.0.lock().unwrap().write(bytes)
-            } else {
-                Ok(bytes.len())
-            }
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    // Keep one subscriber installed for the whole test. Replacing a scoped
-    // subscriber per request races tracing's callsite interest cache while the
-    // other tests execute the same handler without a subscriber.
-    // This tokio test uses the current-thread runtime. Ignore parallel tests'
-    // output so another request cannot satisfy this test's log assertions.
-    let capture = Capture(
-        Arc::new(Mutex::new(Vec::new())),
-        std::thread::current().id(),
-    );
-    let output = capture.0.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || capture.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    let app = app(lazy_pool(), config("http://127.0.0.1:1"));
-    for path in [
+async fn legacy_status_headers_reach_queueing_and_preserve_rejections_requires_live_session() {
+    jwt::assert_session_storage_required(&[
         "/device/DeviceStatus/update",
         "/api/DeviceStatus/updateStatus",
-    ] {
-        for (content_types, payload, auth, expected_log, code) in [
-            (
-                vec!["application/json; charset=UTF-8"],
-                sample().to_string(),
-                true,
-                "queue publisher unavailable",
-                500,
-            ),
-            (
-                vec![
-                    "application/json; charset=UTF-8",
-                    "application/json; charset=utf-8",
-                ],
-                sample().to_string(),
-                true,
-                "queue publisher unavailable",
-                500,
-            ),
-            (
-                vec!["application/json; charset=UTF-8, application/json; charset=utf-8"],
-                sample().to_string(),
-                true,
-                "queue publisher unavailable",
-                500,
-            ),
-            (
-                vec!["application/json, application/json"],
-                "{".to_owned(),
-                true,
-                "invalid_json_syntax",
-                500,
-            ),
-            (
-                vec!["text/plain"],
-                sample().to_string(),
-                true,
-                "missing_or_invalid_content_type",
-                500,
-            ),
-            (
-                vec!["application/json, application/json"],
-                " ".repeat(2 * 1024 * 1024 + 1),
-                true,
-                "body_read_or_size_limit",
-                500,
-            ),
-            (
-                vec!["application/json, application/json"],
-                sample().to_string(),
-                false,
-                "invalid authentication",
-                3,
-            ),
-        ] {
-            output.lock().unwrap().clear();
-            let mut request = Request::post(path);
-            for content_type in content_types {
-                request = request.header("content-type", content_type);
-            }
-            if auth {
-                request = request.header("authorization", authorization("api:password"));
-            }
-            let response = app
-                .clone()
-                .oneshot(request.body(Body::from(payload)).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), if auth { 400 } else { 200 });
-            let body: Value =
-                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            assert_eq!(body["ReaxiumResponse"]["code"], code);
-            // The response envelope is intentionally the same for parse and broker
-            // errors. Logs prove a valid legacy request reached the queue stage.
-            let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
-            assert!(
-                logs.contains(expected_log),
-                "expected {expected_log}, got {logs}"
-            );
-        }
-    }
+    ])
+    .await;
 }

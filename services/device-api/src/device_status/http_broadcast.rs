@@ -9,20 +9,17 @@ pub(crate) struct Broadcaster {
     pub enabled: bool,
     client: reqwest::Client,
     url: String,
-    token: String,
+    username: String,
+    password: String,
 }
 impl Broadcaster {
     pub fn from_env() -> Result<Self, Error> {
-        let local = env::var("APP_ENV").unwrap_or_else(|_| "local".into()) == "local";
-        let enabled = env::var("BROADCAST_ENABLED")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| (!local).to_string())
-            .parse()?;
+        let enabled = super::broadcast_enabled_from_env()?;
         let url = env::var("DEVICES_API_EXPORT_DEVICE_STATUS_URL").unwrap_or_default();
-        let token = env::var("DISPATCHER_BEARER_TOKEN").unwrap_or_default();
-        if enabled && (url.is_empty() || token.trim().is_empty()) {
-            return Err("enabled status broadcasts require URL and DISPATCHER_BEARER_TOKEN".into());
+        let username = env::var("DISPATCHER_USERNAME").unwrap_or_default();
+        let password = env::var("DISPATCHER_PASSWORD").unwrap_or_default();
+        if enabled && (url.is_empty() || username.is_empty() || password.is_empty()) {
+            return Err("enabled status broadcasts require URL and DISPATCHER_USERNAME and DISPATCHER_PASSWORD".into());
         }
         if enabled {
             reqwest::Url::parse(&url)?;
@@ -35,21 +32,150 @@ impl Broadcaster {
                 .user_agent("DeviceApiWebSocketClient/1.0")
                 .build()?,
             url,
-            token,
+            username,
+            password,
         })
     }
     pub async fn send(&self, content: Value) {
-        let result = self
-            .client
-            .post(&self.url)
-            .bearer_auth(&self.token)
-            .json(&json!({"ReaxiumParameters":{"WebSocketPusher":{"content":content}}}))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        if let Err(error) = result {
+        if let Err(error) = self.dispatch(content).await {
             tracing::error!(%error, "Error dispatching WebSocket message asynchronously");
         }
+    }
+
+    async fn dispatch(&self, content: Value) -> Result<(), Error> {
+        let response = self
+            .client
+            .post(&self.url)
+            .basic_auth(&self.username, Some(&self.password))
+            .json(&json!({"ReaxiumParameters":{"WebSocketPusher":{"content":content}}}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let body: Value = response.json().await?;
+        if body["ReaxiumResponse"]["code"].as_i64() != Some(0) {
+            return Err("HTTP dashboard dispatcher did not report success".into());
+        }
+        tracing::info!(dispatcher_code = 0, "WebSocket dispatcher accepted message");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        routing::post,
+        Json, Router,
+    };
+
+    fn broadcaster(url: String, timeout: Duration) -> Broadcaster {
+        Broadcaster {
+            enabled: true,
+            client: reqwest::Client::builder().timeout(timeout).build().unwrap(),
+            url,
+            username: "dispatcher".into(),
+            password: "password".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_requires_http_success_and_application_code_zero() {
+        for (status, response, succeeds) in [
+            (StatusCode::OK, r#"{"ReaxiumResponse":{"code":0}}"#, true),
+            (StatusCode::OK, r#"{"ReaxiumResponse":{"code":3}}"#, false),
+            (StatusCode::OK, r#"{"ReaxiumResponse":{"code":500}}"#, false),
+            (StatusCode::OK, r#"{"ReaxiumResponse":{}}"#, false),
+            (
+                StatusCode::OK,
+                r#"{"ReaxiumResponse":{"code":null}}"#,
+                false,
+            ),
+            (StatusCode::OK, r#"{"ReaxiumResponse":{"code":"0"}}"#, false),
+            (StatusCode::OK, "{}", false),
+            (StatusCode::OK, "not JSON", false),
+            (StatusCode::NO_CONTENT, "", false),
+            (
+                StatusCode::UNAUTHORIZED,
+                r#"{"ReaxiumResponse":{"code":0}}"#,
+                false,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"ReaxiumResponse":{"code":0}}"#,
+                false,
+            ),
+        ] {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let app = Router::new().route(
+                "/dispatch",
+                post(move |headers: HeaderMap, Json(request): Json<Value>| {
+                    let sender = sender.clone();
+                    async move {
+                        sender.send((headers, request)).unwrap();
+                        (status, response)
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let broadcaster = broadcaster(
+                format!("http://{}/dispatch", listener.local_addr().unwrap()),
+                Duration::from_secs(2),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let content = json!({"device_id":935,"traffic_label":"ACCESS_TRAFFIC"});
+            assert_eq!(
+                broadcaster.dispatch(content.clone()).await.is_ok(),
+                succeeds,
+                "HTTP {status}, body {response}"
+            );
+            let (headers, request) = receiver.try_recv().unwrap();
+            assert_eq!(
+                headers["authorization"],
+                "Basic ZGlzcGF0Y2hlcjpwYXNzd29yZA=="
+            );
+            assert_eq!(
+                request,
+                json!({"ReaxiumParameters":{"WebSocketPusher":{"content":content}}})
+            );
+            assert!(receiver.try_recv().is_err(), "dispatch must not retry");
+            server.abort();
+            let _ = server.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_returns_connection_errors() {
+        let broadcaster = broadcaster("http://127.0.0.1:0/dispatch".into(), Duration::from_secs(1));
+        assert!(broadcaster.dispatch(json!({})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn dispatch_returns_timeout_errors_without_retrying() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route(
+            "/dispatch",
+            post(move || {
+                let sender = sender.clone();
+                async move {
+                    sender.send(()).unwrap();
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    Json(json!({"ReaxiumResponse":{"code":0}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broadcaster = broadcaster(
+            format!("http://{}/dispatch", listener.local_addr().unwrap()),
+            Duration::from_millis(100),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let error = broadcaster.dispatch(json!({})).await.unwrap_err();
+        assert!(error.downcast_ref::<reqwest::Error>().unwrap().is_timeout());
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err(), "dispatch must not retry");
+        server.abort();
+        let _ = server.await;
     }
 }
 

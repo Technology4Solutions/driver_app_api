@@ -162,6 +162,7 @@ pub async fn start(pool: MySqlPool, config: Config) -> Result<(Publisher, Worker
 
 async fn process(pool: &MySqlPool, data: &[u8]) -> Result<(), Error> {
     let body: Value = serde_json::from_slice(data)?;
+    crate::access_control::queued(pool, &body, &["TrafficAttendance"]).await?;
     let event = parse(&body)?;
     store(pool, &event).await?;
     Ok(())

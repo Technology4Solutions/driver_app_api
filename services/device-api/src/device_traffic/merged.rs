@@ -1,6 +1,6 @@
 use super::{process, Action, BeginRoute, Config, VisionConfig};
 use crate::device_status::response;
-use axum::{extract::rejection::JsonRejection, http::HeaderMap, Extension, Json};
+use axum::{extract::rejection::JsonRejection, Extension, Json};
 use serde_json::{json, Value};
 use sqlx::{MySqlPool, Row};
 use std::sync::Arc;
@@ -92,48 +92,44 @@ async fn select_stop(
 
 #[tracing::instrument(skip_all)]
 pub async fn begin_merged_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::BeginMerged).await
+    handle(pool, config, vision, body, Action::BeginMerged).await
 }
 
 #[tracing::instrument(skip_all)]
 pub async fn end_merged_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::EndMerged).await
+    handle(pool, config, vision, body, Action::EndMerged).await
 }
 
 #[tracing::instrument(skip_all)]
 pub async fn interrupt_merged_route(
+    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     Extension(config): Extension<Arc<Config>>,
     Extension(vision): Extension<Arc<VisionConfig>>,
-    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Json<Value> {
-    handle(pool, config, vision, headers, body, Action::InterruptMerged).await
+    handle(pool, config, vision, body, Action::InterruptMerged).await
 }
 
 async fn handle(
     pool: MySqlPool,
     config: Arc<Config>,
     vision: Arc<VisionConfig>,
-    headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
     action: Action,
 ) -> Json<Value> {
-    if !config.authorized(&headers) {
-        return response(3, "Invalid Authentication");
-    }
     let Ok(Json(body)) = body else {
         return response(3, "Invalid Json Object");
     };

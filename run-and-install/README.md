@@ -147,7 +147,7 @@ then run:
 
 This writes `device_traffic` and `device_activity` and sends Vision/dashboard updates.
 Configure `VISION_UDP_DESTINATION` and `VISION_TIMEZONE` in `.env`; the dashboard
-uses `DEVICES_API_EXPORT_DEVICE_STATUS_URL` with `DISPATCHER_BEARER_TOKEN`. The script checks the response envelope, not just
+uses `DEVICES_API_EXPORT_DEVICE_STATUS_URL` with `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`. The script checks the response envelope, not just
 HTTP 200. If the response says `database_saved: true`, do not resubmit the route start.
 
 To finish a route, use `--end-route json/end-route.example.json` (from this directory),
@@ -175,3 +175,41 @@ To interrupt a route and automatically drop off its remaining passengers:
 
 Run from the project root and replace example IDs, trace and date with test data.
 This uses the same credentials as `--end-route` and writes to the configured database.
+
+### HTTP security checks
+
+Run from the project root using the device data from the previous tests:
+
+```bash
+./run-and-install/test-security.sh
+```
+
+The script prompts for the Cloud username and hidden password, or reads
+`CLOUD_USERNAME`/`CLOUD_PASSWORD`. It reuses the first row in
+`run-and-install/devices.local.json`, including its device serial, driver/business
+IDs, bus metadata and coordinates. Use `--driver-id ID` or `--device-serial SERIAL`
+to select another row; authentication is not currently bound to those payload IDs.
+
+Use `--base-url URL` for another API address or `--devices-file FILE` for another
+dataset. Explicit resource flags still override automatic selection; see
+`./run-and-install/test-security.sh --help`. Sessions use the existing Redis service;
+no authentication migration or new tables are needed.
+
+The script checks missing/invalid tokens on both status aliases, accepted telemetry,
+refresh rotation, replay revocation, logout and logout-all. Resource-level 403 checks
+are disabled and explicitly skipped. It verifies HTTP statuses and Bearer challenges,
+and requires application code 0 for telemetry. It exits nonzero on the first failure
+and removes private temporary credential/token files.
+
+Use a dedicated test account and devices: successful calls queue real telemetry,
+and logout-all revokes every session for that account. The generated status omits
+`device_activity`, which clears existing activity when processed. To control the
+payload, supply `--status-file /path/to/status.json`; the own serial, driver ID and
+business ID can be read from that file instead of supplied as flags.
+
+Real access-token expiry is explicitly skipped by default. Add `--wait-for-expiry`
+to wait for the returned lifetime (normally 15 minutes), check HTTP 401 after
+expiry, and verify that refresh still works. Queue acceptance does not establish
+persistence or dashboard delivery. Password changes, account deactivation, worker
+integrity, and database side effects are covered by the separate MySQL/Redis integration
+tests rather than this HTTP script.

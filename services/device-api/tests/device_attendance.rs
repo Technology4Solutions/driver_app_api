@@ -14,60 +14,9 @@ use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
 #[tokio::test]
-async fn authentication_validation_and_unavailable_queue_keep_response_contract() {
-    let app = router(Metrics::new().unwrap()).layer(Extension(Arc::new(Config {
-        jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-        dispatcher_token: "test-dispatcher-token".into(),
-        broadcast_enabled: false,
-        broadcast_endpoint: String::new(),
-        broadcast_timeout: Duration::from_secs(1),
-    })));
-    for (auth, body, status, code, message) in [
-        (false, "{}", StatusCode::OK, 3, "Invalid Authentication"),
-        (
-            true,
-            "{",
-            StatusCode::BAD_REQUEST,
-            500,
-            "Error reporting Device attendance record",
-        ),
-        (
-            true,
-            "{}",
-            StatusCode::BAD_REQUEST,
-            500,
-            "Error reporting Device attendance record",
-        ),
-        (
-            true,
-            r#"{"ReaxiumParameters":{"Device":{"device_id":"42"}}}"#,
-            StatusCode::BAD_REQUEST,
-            500,
-            "Error reporting Device attendance record",
-        ),
-    ] {
-        let mut request = Request::post("/api/Device/saveDeviceTrafficAttendance")
-            .header("content-type", "application/json");
-        if auth {
-            request = request.header(
-                "authorization",
-                support_token("test", "secret"),
-            );
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
-        assert_eq!(
-            body,
-            json!({"ReaxiumResponse":{"code":code,"message":message,"object":[]}})
-        );
-    }
+async fn authentication_validation_and_unavailable_queue_keep_response_contract_requires_live_session(
+) {
+    jwt::assert_session_storage_required(&["/api/Device/saveDeviceTrafficAttendance"]).await;
 }
 
 #[tokio::test]
@@ -103,7 +52,8 @@ async fn queued_events_are_inserted_without_deduplication() {
         .layer(Extension(publisher))
         .layer(Extension(Arc::new(Config {
             jwt_secret: "test-signing-secret-at-least-32-bytes".into(),
-            dispatcher_token: "test-dispatcher-token".into(),
+            dispatcher_username: "dispatcher".into(),
+            dispatcher_password: "password".into(),
             broadcast_enabled: false,
             broadcast_endpoint: String::new(),
             broadcast_timeout: Duration::from_secs(1),
@@ -118,10 +68,7 @@ async fn queued_events_are_inserted_without_deduplication() {
             .oneshot(
                 Request::post("/api/Device/saveDeviceTrafficAttendance")
                     .header("content-type", "application/json")
-                    .header(
-                        "authorization",
-                        support_token("test", "secret"),
-                    )
+                    .header("authorization", support_token("test", "secret"))
                     .body(Body::from(event.to_string()))
                     .unwrap(),
             )

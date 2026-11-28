@@ -90,7 +90,7 @@ confirmation. It returns HTTP 200 once queued, before any database processing:
 ```
 
 Invalid payloads and queueing failures return HTTP 400 with envelope code 500 and
-`Error reporting device status`. Authentication failures retain HTTP 200/code 3.
+`Error reporting device status`. Authentication failures return HTTP 401/code 3.
 A queued response does not mean a database write has succeeded. Unknown devices, filtered
 updates, and worker failures are reported in logs rather than in the already-completed HTTP request.
 
@@ -99,6 +99,10 @@ with `reaxium.devices.api.#`, matching Java. Each process has one consumer, pref
 and manual acknowledgements. Filtered updates and unknown devices are acknowledged;
 processing errors are rejected without requeue. Saved messages are acknowledged before
 asynchronous HTTP broadcasting; broadcast failures are logged and do not retry telemetry.
+Dispatcher acceptance requires both a successful HTTP status and JSON with
+`ReaxiumResponse.code = 0`. Invalid JSON, missing/nonzero codes and transport errors
+are logged as broadcast failures. Successful replies log
+`WebSocket dispatcher accepted message`. Acceptance does not confirm dashboard delivery.
 Connections recover after broker outages. Startup requires RabbitMQ; publishing during an
 outage fails instead of reporting success. Shutdown drains in-flight work within a bounded timeout.
 
@@ -120,17 +124,17 @@ strict date/coordinate/required-field validation. Charging accepts Java boolean/
 Status broadcasts now use HTTP `WebSocketPusher/dispatch`, with the envelope
 `ReaxiumParameters.WebSocketPusher.content`, Java-style device/status/activity fields,
 device serial as `gps_serial`, passenger ID lists, and `last_associated_traffic=3`.
-The route stop join uses Java's `routes_stops_relationship` table. Dispatcher requests use `Authorization: Bearer <DISPATCHER_BEARER_TOKEN>`.
-Provision a valid token issued by the receiving ReaxiumCloud session service;
-the driver API JWT is separate and is not a Cloud session token. Rotate the
-dispatcher token before it expires and restart the service.
+The route stop join uses Java's `routes_stops_relationship` table. Dispatcher requests use
+HTTP Basic authentication with `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`
+for a valid Cloud account. Set these credentials in environment/Vault configuration.
 
 ```dotenv
 APP_ENV=local
-# Blank/unset: disabled for local, enabled for other APP_ENV values.
-BROADCAST_ENABLED=
+# Controls all dashboard broadcasts; blank/unset defaults to true.
+BROADCAST_ENABLED=true
 DEVICES_API_EXPORT_DEVICE_STATUS_URL=https://your-backend/school_bus_cloud/WebSocketPusher/dispatch
-DISPATCHER_BEARER_TOKEN=your_cloud_dispatcher_token
+DISPATCHER_USERNAME=your_cloud_username
+DISPATCHER_PASSWORD=your_cloud_password
 RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5674/%2f
 REDIS_URL=redis://127.0.0.1:6381/
 DEVICE_STATUS_QUEUE=devicesAPIQueue
@@ -139,9 +143,12 @@ DEVICE_STATUS_ROUTING_KEY=reaxium.devices.api.#
 DEVICE_STATUS_MIN_UPDATE_INTERVAL_SECONDS=15
 ```
 
-`APP_ENV` defaults to `local` for direct execution. Set it explicitly in non-local deployments.
-Enabled broadcasts require a URL and credentials at startup. HTTP connection/request timeouts
-are 3 seconds. `DASHBOARD_BROADCAST_ENABLED` controls route and passenger HTTP dashboard publication.
+`BROADCAST_ENABLED` is the single switch for status, routes, passenger
+access and queued bulk-access broadcasts. Unset or blank defaults to `true` in all
+environments; `APP_ENV` does not change that default. Set it to `false` to disable
+all dashboard publication. Enabled broadcasts require a URL and Basic credentials
+at startup. HTTP connection/request timeouts are 3 seconds. The former
+`DASHBOARD_BROADCAST_ENABLED` setting is no longer read.
 
 Compose includes persistent RabbitMQ and Redis services on loopback ports 5674/15674 and 6381,
 separate from the Java local stack's ports. The API uses host networking to reach these services
@@ -459,8 +466,8 @@ produce code 3. To restore Vision, set `VISION_ENABLED=true` and recreate the AP
 with `./run-and-install/run.sh`. The existing destination is retained.
 
 Dashboard delivery can be disabled temporarily with
-`DASHBOARD_BROADCAST_ENABLED=false` in `.env` (currently set locally). This applies
-to both route endpoints and skips both dashboard data loading and
+`BROADCAST_ENABLED=false` in `.env`. This applies to routes, passenger
+access, device status and bulk access. For routes, it skips dashboard data loading and
 HTTP dashboard publication. Logs show `broadcast_status: "disabled"`. With Vision also
 disabled, successful database commits return code 0; validation/database errors still
 fail. No skipped messages are queued or replayed. Set the switch to `true` and recreate
@@ -530,10 +537,10 @@ when deriving the database host). Explicit pool settings are validated before st
 - RABBITMQ_USER and RABBITMQ_PASSWORD. They initialize the bundled broker and must
   continue to match existing broker storage. RabbitMQ and Redis have dedicated
   stack volumes and internal endpoints; host ports are not published.
-- DEVICES_API_EXPORT_DEVICE_STATUS_URL and DISPATCHER_BEARER_TOKEN
-  for enabled HTTP broadcasts. BROADCAST_ENABLED
-  defaults to true for DEV/PROD; set false in the bundle to disable it.
-- Existing optional DEVICE_STATUS_*, VISION_*, DB_* settings, DASHBOARD_BROADCAST_ENABLED,
+- `DEVICES_API_EXPORT_DEVICE_STATUS_URL`, `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`
+  for enabled HTTP broadcasts. `BROADCAST_ENABLED`
+  defaults to true in all environments; set false in the bundle to disable all broadcasts.
+- Existing optional DEVICE_STATUS_*, VISION_*, DB_* settings, BROADCAST_ENABLED,
   RABBITMQ_URL and REDIS_URL can also be supplied. Route dashboard broadcasts and
   Vision delivery retain their application defaults; configure their endpoints
   or explicitly disable them in the bundle as appropriate.
@@ -773,8 +780,7 @@ parent push/email/SMS in this service. Boardings with the same trace ID are avai
 to route-interruption automatic drop-offs.
 
 Success returns application code 0, `SUCCESSFUL REQUEST`, and an empty object array.
-Validation/storage errors use code 13 (JWT bearer authentication rejection uses code 3,
-consistent with other Rust endpoints). A publication failure reports code 13 with
+Validation/storage errors use code 13 (JWT bearer authentication rejection uses HTTP 401/code 3). A publication failure reports code 13 with
 `object.database_saved: true`, `traffic_id` and `broadcast_status`; do not resubmit
 that saved event. Disabling broadcasts skips enrichment and network IO. Compared
 with PHP, the API retains stricter validation, JWT bearer authentication, transactions,
@@ -850,7 +856,7 @@ is no deduplication, user attendance insert, or broadcast.
 HTTP 200/code 0 with `Device Attendance record queued` means RabbitMQ confirmed
 publication, before persistence. Invalid payloads and publication failures return
 HTTP 400/code 500 with `Error reporting Device attendance record`. Authentication
-uses the existing Rust HTTP 200/code 3 convention. JSON and legacy duplicate JSON
+uses HTTP 401/code 3. JSON and legacy duplicate JSON
 content types are supported; URL-encoded forms are not parsed.
 
 The worker uses durable topic exchange `attendanceAPIExchange`, durable queue
@@ -897,7 +903,7 @@ There are no session transitions, duplicate checks, broadcasts or notifications.
 
 HTTP 200/code 0, `traffic Attendance record queued`, confirms publication before
 persistence. Validation/publication failures use HTTP 400/code 500,
-`Error reporting Traffic attendance record`. Authentication retains HTTP 200/code 3.
+`Error reporting Traffic attendance record`. Authentication failures return HTTP 401/code 3.
 The durable queue is `trafficAttendanceAPIQueue`, exchange
 `trafficAttendanceAPIExchange`, routing key `reaxium.devices.traffic.attendance.api.#`.
 Override via `TRAFFIC_ATTENDANCE_QUEUE`, `TRAFFIC_ATTENDANCE_EXCHANGE`, and
@@ -954,7 +960,7 @@ fields are accepted at the HTTP boundary; incompatible field types are rejected.
 Numeric strings are accepted. The server sets the internal `abulk` flag and does
 not trust a client-supplied flag. Success is HTTP 200/code 0, `Device Access queued`;
 validation/publishing failures are HTTP 400/code 500, `Error reporting device access`.
-Authentication retains Rust's HTTP 200/code 3 convention. JSON and duplicate legacy
+Authentication failures return HTTP 401/code 3. JSON and duplicate legacy
 JSON content types are supported; URL-encoded forms are not parsed.
 
 The durable topic exchange `devicesAccessAPIExchange`, queue `devicesAccessAPIQueue`,
@@ -989,8 +995,8 @@ repository persistence error. This is not an attendance-table insert or a boardi
 authorization decision.
 
 After commit, enriched traffic with Java's constant `ACCESS_TRAFFIC` label is sent
-to the HTTP WebSocket dispatcher. It uses `BROADCAST_ENABLED`, `APP_ENV`,
-`DEVICES_API_EXPORT_DEVICE_STATUS_URL` and `DISPATCHER_BEARER_TOKEN`, following
+to the HTTP WebSocket dispatcher. It uses `BROADCAST_ENABLED`,
+`DEVICES_API_EXPORT_DEVICE_STATUS_URL` and `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`, following
 the status worker's configuration. Missing enrichment or HTTP failures are logged
 without retrying committed traffic. No Crisis/Vision call or direct parent
 notification is added. HTTP queue acceptance is not a database or broadcast result.
@@ -1049,7 +1055,7 @@ Request a token with `POST /api/auth/token`, `Content-Type: application/json`:
 A successful response is HTTP 200:
 
 ```json
-{"access_token":"<signed JWT>","token_type":"Bearer","expires_in":3600}
+{"access_token":"<signed JWT>","token_type":"Bearer","expires_in":900,"refresh_token":"<random token>","refresh_expires_in":2592000}
 ```
 
 Invalid credentials return HTTP 401; malformed JSON or missing fields return HTTP 400.
@@ -1061,16 +1067,84 @@ fallback is used. Missing, invalid, or nonmatching hashes reject login.
 Database failures return HTTP 503 without issuing a token.
 
 The JWT subject is the matched Cloud `user_id`. Tokens use HS256 with validated
-expiration, issuer, audience and a nonempty subject. Obtain a new token before
-its one-hour expiry; there is no refresh token endpoint. Account/password changes
-affect subsequent logins; issued tokens remain valid until expiry or signing-secret
-rotation. The database account needs SELECT access to `user_access_data`.
+expiration, issuer, audience, a positive user subject and a Redis-backed session ID.
+Access tokens expire after 15 minutes; use `/api/auth/refresh` to rotate credentials.
+Every protected request checks current session/account validity. See the session
+session authentication section below for Redis configuration.
+The database account needs SELECT access to `user_access_data` and `users`.
 No configured login username/password or Basic authentication aliases are used.
 The signing secret continues to come from environment/Vault configuration.
-Outbound integrations use `DISPATCHER_BEARER_TOKEN`.
+Outbound integrations use `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`.
 Use HTTPS when sending credentials or bearer tokens outside localhost.
 
 Clients must obtain a token before calling protected endpoints. `test-api.sh` and
 the k6 route runner now perform this login automatically using the existing API
 `CLOUD_USERNAME`/`CLOUD_PASSWORD` inputs containing valid Cloud account credentials. Outbound dashboard/dispatcher authentication and the
 k6 web control panel's own Basic login are separate and retain their existing behavior.
+
+### Session authentication
+
+Sessions use the existing Redis service configured through `REDIS_URL`. No new
+MySQL tables or schema migration are required. Cloud `users` and `user_access_data`
+remain the source of login credentials and account status; authentication only
+reads those tables. Keep Redis AOF persistence and its existing volume enabled.
+If session state is lost or evicted, the affected client must log in again.
+
+Resource-level authorization that returned HTTP 403 is temporarily reverted.
+A valid session is not currently restricted to particular devices, drivers or
+businesses. Endpoint payload validation remains in place. The HTTP test script
+explicitly skips 403 cases.
+
+`POST /api/auth/token` accepts `{"username":"...","password":"..."}` and
+returns a 15-minute `access_token`, a `refresh_token`, `expires_in`,
+`refresh_expires_in`, and `token_type: "Bearer"`. Refresh tokens have a random
+128-bit session locator and a random 256-bit secret, encoded as 96 hexadecimal
+characters. Redis stores a hash of the complete token, not its plaintext. Sessions
+expire 30 days after login, without sliding extension.
+
+- `POST /api/auth/refresh` accepts `{"refresh_token":"..."}` and returns a new
+  access/refresh pair. Save the new refresh token after every success and serialize
+  refresh requests. Reusing a consumed token revokes the entire session. A forged
+  token with a known session locator cannot revoke it. If a refresh response is
+  lost, log in again rather than retrying the old token.
+- `POST /api/auth/logout` requires an access Bearer token and revokes its session.
+- `POST /api/auth/logout-all` requires an access Bearer token and invalidates all
+  existing sessions for that account using a Redis generation value.
+
+Refresh rotation and replay detection run atomically in Redis Lua. Consumed token
+hashes share the current token's Redis hash and TTL, so they cannot be independently
+evicted. Missing sessions or generation values are rejected; they are not recreated
+by access requests. Logout-all generations use fresh random values, preventing a
+missing/evicted generation key from restoring older sessions.
+
+Protected endpoints check the current Cloud account and password hash on every
+request. Password changes, disabled login credentials and inactive accounts
+invalidate access and refresh tokens. Missing, invalid, expired or revoked access
+tokens return HTTP **401** with `WWW-Authenticate: Bearer`. MySQL or Redis failures
+return **503**, without falling back to offline token validation. Old JWTs without
+Redis-backed sessions require a fresh login.
+
+Queue messages contain a server-signed identity and a digest binding that identity
+to the payload. Workers verify signatures and session validity before processing.
+Drain old queues before deploying; legacy messages without signed context are
+rejected. `REAXIUM_API_JWT_SECRET` is also used for queue verification, so rotating
+it invalidates queued messages signed with the previous key. Resource ownership
+checks are disabled in workers as well.
+
+Dispatcher authentication remains Basic using
+`DISPATCHER_USERNAME`/`DISPATCHER_PASSWORD`, independently of client sessions.
+
+The disposable session test uses MySQL and Redis:
+
+```bash
+SECURITY_DATABASE_URL=mysql://user:password@localhost/device_api_security_test \
+SECURITY_REDIS_URL=redis://localhost:6381/ \
+  cargo test -p device-api --lib security_tests::redis_sessions_rotation_replay_and_revocation_without_schema_changes -- --ignored
+```
+
+Use a disposable Redis instance and the exact MySQL database name
+`device_api_security_test`. The test recreates its `users` and `user_access_data`
+fixtures, verifies that no other SQL tables are needed, and covers refresh replay,
+concurrency, logout, password/account changes, queue integrity, cache loss, and
+fail-closed behavior during Redis outages. Resource IDs are deliberately not
+restricted by authentication while 403 enforcement is reverted.

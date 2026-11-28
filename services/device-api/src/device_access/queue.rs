@@ -180,6 +180,7 @@ fn integrity_error(error: &(dyn std::error::Error + Send + Sync + 'static)) -> b
 }
 async fn process(pool: &MySqlPool, cache: &Cache, data: &[u8]) -> Result<Vec<u64>, Error> {
     let body: Value = serde_json::from_slice(data)?;
+    crate::access_control::queued(pool, &body, &["BulkUserAccess", "UserAccess"]).await?;
     let events = if body["abulk"].as_bool().unwrap_or(false) {
         model::parse(&body).map_err(|e| -> Error {e.into()})?
     } else {
