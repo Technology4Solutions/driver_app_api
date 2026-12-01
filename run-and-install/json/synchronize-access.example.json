@@ -1,0 +1,10 @@
+{
+  "ReaxiumParameters": {
+    "ReaxiumDevice": {
+      "device_id": 935,
+      "accessBulkObject": [],
+      "anonymousAccessBulkObject": [],
+      "deviceTrafficBulkObject": []
+    }
+  }
+}

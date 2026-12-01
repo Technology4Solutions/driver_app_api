@@ -1,0 +1,7 @@
+{
+  "ReaxiumParameters": {
+    "Device": {
+      "device_imei": "ACTUAL_DEVICE_SERIAL"
+    }
+  }
+}

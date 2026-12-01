@@ -45,6 +45,25 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
     if request.uri().path().starts_with("/api/auth/") {
         return next.run(request).await;
     }
+    // These synchronous legacy handlers do not publish queue messages. Preserve
+    // their JSON/header error envelopes and acceptance of raw JSON with form headers.
+    if matches!(
+        request.uri().path(),
+        "/device/Users/getStudentRouteStopAssignments"
+            | "/school_bus_cloud/device/Users/getStudentRouteStopAssignments"
+            | "/device/DeviceStatus/reportOffLineDeviceLocations"
+            | "/school_bus_cloud/device/DeviceStatus/reportOffLineDeviceLocations"
+            | "/Synchro/synchronizeDeviceAccess"
+            | "/school_bus_cloud/Synchro/synchronizeDeviceAccess"
+            | "/Synchro/synchronizeAccess"
+            | "/school_bus_cloud/Synchro/synchronizeAccess"
+            | "/ReaXiumDevice/downloadDeviceConfiguration"
+            | "/school_bus_cloud/ReaXiumDevice/downloadDeviceConfiguration"
+            | "/device/Device/config"
+            | "/school_bus_cloud/device/Device/config"
+    ) {
+        return next.run(request).await;
+    }
     let namespace = namespace(request.uri().path());
     let (mut parts, body) = request.into_parts();
     let bytes = match to_bytes(body, BODY_LIMIT).await {

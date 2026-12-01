@@ -16,6 +16,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+pub(crate) use vision::dispatch_offline;
 pub use vision::Config as VisionConfig;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);

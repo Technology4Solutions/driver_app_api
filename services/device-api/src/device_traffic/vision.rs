@@ -92,6 +92,59 @@ pub(super) async fn dispatch(
     Ok("sent")
 }
 
+// Offline replay runs inside the batch transaction: use that connection rather
+// than acquiring another pooled connection or re-running live route transitions.
+pub(crate) async fn dispatch_offline(
+    connection: &mut sqlx::MySqlConnection,
+    config: &Config,
+    request: &BeginRoute,
+    action: Action,
+) -> Result<&'static str, Error> {
+    if action.vision_event().is_none() {
+        return Ok("skipped_unsupported_traffic");
+    }
+    if !config.enabled {
+        return Ok("disabled");
+    }
+    let Some(destination) = config.destination else {
+        return Ok("not_configured");
+    };
+    let serial: Option<Option<String>> = sqlx::query_scalar("SELECT COALESCE((SELECT b.gps_serial FROM bus b INNER JOIN bus_device_relationship rel ON b.bus_id=rel.bus_id WHERE rel.device_id=d.device_id LIMIT 1),d.device_serial) FROM reaxium_device d WHERE d.device_id=? AND d.status_id=1")
+        .bind(request.device_id).fetch_optional(connection).await?;
+    let Some(serial) = serial else {
+        return Ok("skipped_inactive_device");
+    };
+    let serial = serial.ok_or("Active device has no Vision serial")?;
+    if serial.is_empty()
+        || serial.len() > u16::MAX as usize
+        || !request.latitude.is_finite()
+        || !request.longitude.is_finite()
+        || request.latitude.abs() > 90.0
+        || request.longitude.abs() > 180.0
+    {
+        return Err("Invalid offline Vision serial or coordinates".into());
+    }
+    let timestamp = config
+        .timezone
+        .from_local_datetime(&request.date()?)
+        .earliest()
+        .ok_or("Invalid offline Vision date")?
+        .timestamp_millis();
+    if timestamp < 0 {
+        return Err("Vision traffic_date must be after the Unix epoch".into());
+    }
+    let packet_id = (PACKET_ID.fetch_add(1, Ordering::Relaxed) % 99 + 1) as u8;
+    let packet = encode(&serial, request, timestamp as u64, packet_id, action);
+    let socket = tokio::net::UdpSocket::bind(if destination.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })
+    .await?;
+    socket.send_to(&packet, destination).await?;
+    Ok("sent")
+}
+
 // Preserve ReaxiumCloud's coordinate padding and header-length calculation for wire
 // compatibility, including their nonstandard behavior. This is not a general codec encoder.
 fn coordinate(value: f64) -> i32 {

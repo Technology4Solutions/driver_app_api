@@ -1148,3 +1148,264 @@ fixtures, verifies that no other SQL tables are needed, and covers refresh repla
 concurrency, logout, password/account changes, queue integrity, cache loss, and
 fail-closed behavior during Redis outages. Resource IDs are deliberately not
 restricted by authentication while 403 enforcement is reverted.
+
+### Legacy device access download
+
+`POST /Synchro/synchronizeDeviceAccess` (also
+`/school_bus_cloud/Synchro/synchronizeDeviceAccess`) ports Cloud's JSON device
+reference-data download. It is separate from `Synchro/synchronizeAccess` event
+upload and the sync API's SQL/file download. It uses Driver API's existing Bearer
+access token and active-session authentication; it does not add Cloud's shared
+Basic authentication to Driver API.
+
+```json
+{"ReaxiumParameters":{"ReaxiumDevice":{"device_id":935,"device_token":"push-registration-token","last_sync":"2026-11-28 10:00:00"}}}
+```
+
+`device_id` and `device_token` must be present and non-null. The Cloud required-field
+SQL-pattern checks are retained. `last_sync` is optional and only filters user and
+access-credential timestamps (inclusive `>=`); routes and other reference data
+remain complete. Raw JSON with legacy form content headers is accepted. Business
+failures retain HTTP 200 and the `ReaxiumResponse` code/message/object envelope;
+authentication failures retain Driver API's HTTP 401 behavior.
+
+The device must be active, have business relationships, and be configured. The
+response includes `deviceBusinessOwner`, `busNumberRelation`, `deviceAccessData`,
+`deviceRoutesInfo`, `deviceConfigurations`, `seatingChart`, `dictionaries`,
+`activities`, `places`, and UTC `sync_date`, inside `object[0].deviceData`. Manually
+joined access-data fields retain Cake 4's nested SQL aliases. Active access/user
+filters, user types 1/2/4/7, and exclusion of access type 6 follow Cloud. Existing
+credential fields, including the legacy password fields, remain in this protected
+response and must not be logged. The fixed configuration values are copied from
+Cloud's current `DeviceConfigParameters(1)` helper.
+
+Writes deliberately remain nontransactional: the device push token is updated
+before reads, and device sync status is updated before the seating-chart lookup.
+A later failure does not roll these writes back. Activities/places read failures
+produce empty arrays; other query failures fail the request. No websocket event,
+queue publication, or `device_activity` mutation is introduced.
+
+Validation tests: `cargo test -p device-api --lib device_sync`. Database coverage
+requires a **dedicated disposable empty schema** (the fixture creates its tables):
+
+```sh
+DEVICE_SYNC_TEST_DATABASE_URL=mysql://test:test@127.0.0.1:3306/sync_parity \
+  cargo test -p device-api --lib device_sync::database_tests -- --ignored
+```
+
+The fixture tests full/incremental filters, nested datasets, optional-data failure,
+status insertion, and committed writes after mandatory-query failures. These are
+synthetic database tests, not a replay against a deployed Cloud instance.
+
+### Offline event upload
+
+`POST /Synchro/synchronizeAccess` and
+`/school_bus_cloud/Synchro/synchronizeAccess` replay Cloud's offline event backup.
+Both use existing Driver API Bearer/session authentication and accept raw JSON
+under `ReaxiumParameters.ReaxiumDevice`, including legacy form content headers.
+
+```json
+{"ReaxiumParameters":{"ReaxiumDevice":{"device_id":935,"accessBulkObject":[],"anonymousAccessBulkObject":[],"deviceTrafficBulkObject":[]}}}
+```
+
+The device must exist, be active, and be configured. Cloud's empty explicit
+required-field list is retained: missing `device_id` returns code 3 with
+`Undefined index: device_id`, rather than adding a new required-field error.
+Missing/null batches are omitted from the results. Supplied empty batches are
+acknowledged. Records are processed in passenger, anonymous, then device-traffic
+order; each supplied batch gets `bulk_name`/`bulk_status` in the response.
+
+- `accessBulkObject`: `userId`, `deviceId`, `accessType` (`IN`/`OUT`), `accessDate`
+  (Unix milliseconds), `userAccessType` (`BIOMETRIC`/`RFID`/`DocumentID`), `traceId`.
+  Optional route, stop, bus, coordinates and access-situation fields retain Cloud
+  defaults. The whole batch is transactional. Duplicates match user/date/trace/type;
+  absent credentials skip the record. Credential lookup deliberately has no new
+  active-status/device/business restriction. Each record's device ID is retained.
+- `anonymousAccessBulkObject`: `anonymousAccessID`, `deviceId`, `routeId`, `stopId`,
+  `rfidNumber`, `trafficType`, `traceId`, `busInfo`, `accessDate`, and optional
+  coordinates. Records are independent: a failed record is logged and skipped,
+  and does not fail the batch. There is no additional anonymous deduplication.
+  Assigned bus comes from the route's most recently updated bus relationship.
+- `deviceTrafficBulkObject`: `jobRecordId`, `traceId`, `userId`, `routeId`, `stopId`,
+  `trafficTypeId`, `busInfo`, `deviceTrafficDate`, plus optional coordinates and
+  `traffic_situation_id`. The whole batch is transactional and uses the top-level
+  device ID. Existing job IDs are skipped globally before reading other fields.
+  Further trace/type checks preserve Cloud's route/stop-event behavior, including
+  its historical `stop_id` versus `id_stop` lookup discrepancy. No stronger
+  deduplication or stricter up-front record validation is introduced.
+
+All event dates convert milliseconds to New York local time, truncating to whole
+seconds. Stop identity is stamped at insertion (passenger distance stop preferred).
+Route start/end/interruption events attempt existing Vision UDP delivery after
+insertion, inside the transaction. Delivery failures do not fail the batch, and a
+packet already sent cannot be undone if a later record causes rollback. No live
+route transitions, dashboard websocket notifications, alert inserts, device-activity
+changes, or last-sync timestamp changes are performed by this replay.
+
+The outer response remains HTTP 200/code 0 after batch processing even if batches
+fail. Inspect every `bulk_status`; `successful` is not a per-record acceptance
+count, particularly for anonymous records and skipped duplicates/credentials.
+There is no transaction across all batches. Invalid authentication still returns
+HTTP 401, and device/request failures use the Cloud error envelope.
+
+Upload tests use a separate **dedicated disposable empty schema**:
+
+```sh
+DEVICE_SYNC_UPLOAD_TEST_DATABASE_URL=mysql://test:test@127.0.0.1:3306/sync_upload_parity \
+  cargo test -p device-api --lib device_sync::upload -- --include-ignored
+```
+
+### Device configuration download
+
+`POST /ReaXiumDevice/downloadDeviceConfiguration` and
+`/school_bus_cloud/ReaXiumDevice/downloadDeviceConfiguration` port Cloud's device
+configuration flow. They use existing Driver API Bearer/session authentication.
+There is no `/api` prefix. ReaxiumDevice's routing is not changed by adding this
+endpoint. A request example is in
+`run-and-install/json/download-device-configuration.example.json`:
+
+```json
+{"ReaxiumParameters":{"ReaXiumDevice":{"device_id":935,"device_imei":"ACTUAL_DEVICE_SERIAL"}}}
+```
+
+The namespace is case-sensitive `ReaXiumDevice`. Cloud's presence/non-null checks
+and SQL-pattern validation are retained, without adding positive-ID or nonempty
+IMEI rules. Its current validation-result bug is also retained: the controller
+checks its unchanged default response instead of the validation result, so initial
+validation failures (including malformed JSON, missing fields, and wrong
+namespaces) produce HTTP 200/code 3, `Undefined index: device_id`, with an empty
+object array. Raw JSON under legacy form content headers is accepted.
+
+A matching `reaxium_device` ID/serial pair must have `status_id=1`; otherwise the
+response is HTTP 200/code 3, `Device is not allowed to be configured`. Already
+configured devices are accepted. The service sets `configured=1` for that ID and
+serial, does not inspect affected rows, then re-reads all device columns by ID
+alone. Settings are `setting_name`/`setting_value` rows from the physical table
+`device_settings_by_business`, always for hardcoded `business_id=1`, regardless
+of the device's business or extra request fields. No settings returns code 3,
+`Device without settings, cant be configured properly`.
+
+On success the envelope is `ReaxiumResponse` with code 0, message
+`SUCCESSFUL REQUEST`, and `object:[{...device columns...,device_settings:[...]}]`.
+Database nulls and temporal fields use the same legacy JSON conversion as the
+sync download. Failures clear the response object; native database diagnostics
+remain driver-specific. There is deliberately no transaction: a settings failure
+leaves the earlier configured-flag update committed. No device registration,
+serial/push-token update, sync timestamp update, device-activity mutation, or
+websocket/queue publication is introduced.
+
+Tests require a **dedicated disposable empty schema** for database coverage:
+
+```sh
+DEVICE_CONFIGURATION_TEST_DATABASE_URL=mysql://test:test@127.0.0.1:3306/configuration_parity \
+  cargo test -p device-api --lib device_configuration -- --include-ignored
+```
+
+The fixtures verify ID/serial/active checks, repeated configuration, hardcoded
+business-1 settings, the full device response including JSON/TIMESTAMP fields,
+legacy validation errors, and committed updates after missing/failed settings
+reads. Trigger-based tests also check the unchecked update result and ID-only
+re-read behavior. These are synthetic parity tests, not a replay against deployed
+Cloud.
+
+### IMEI-only device configuration
+
+`POST /device/Device/config` and `/school_bus_cloud/device/Device/config` port
+Cloud's IMEI-only configuration service, using existing Driver API Bearer/session
+authentication. There is no `/api` prefix. Example request:
+
+```json
+{"ReaxiumParameters":{"Device":{"device_imei":"ACTUAL_DEVICE_SERIAL"}}}
+```
+
+See `run-and-install/json/device-config.example.json`. The case-sensitive
+namespace is `Device`; no device ID is required. Shared presence/non-null and
+SQL-pattern validation applies only to `device_imei`, without adding nonempty,
+positive-ID, business-membership, or unconfigured-only restrictions. Validation
+failures preserve their message but return HTTP 200/code 3 with `object:[]`, as
+Cloud's catch block does (e.g. `Missing parameter: device_imei`,
+`Invalid Json Header`). Raw JSON with legacy form headers is accepted.
+
+The service takes the first active `reaxium_device` matching `device_serial`,
+returns `Invalid Data` if none exists, then reads `setting_name`/`setting_value`
+from `device_settings_by_business` for hardcoded business 1. Missing settings
+return `Device without settings, cant be configured properly` before any update.
+It then sets `configured=1` by the selected device ID only, without a transaction,
+affected-row check, or re-read. Existing configured devices are accepted. Extra
+request IDs, businesses and push tokens are ignored.
+
+Success is HTTP 200, code 0, `SUCCESSFUL REQUEST`, and
+`object:[{...original device fields...,device_settings:[...]}]`. All device fields
+are returned with the same legacy null/date/JSON conversion as the other device
+configuration endpoint. This is the **pre-update snapshot**: a successful first
+call may return `configured:0` while the database contains `configured=1`. Update
+trigger changes to serial/status/timestamps likewise do not alter that snapshot.
+This ordering intentionally differs from `ReaXiumDevice/downloadDeviceConfiguration`,
+which updates before settings are loaded and re-reads the device afterward.
+Native database errors retain code 3 and driver-specific diagnostic text. Device
+status timestamps, device activity, queues and websocket notifications are not
+changed. ReaxiumDevice routing is not modified by exposing this endpoint.
+
+Database tests require a **dedicated disposable empty schema**:
+
+```sh
+DEVICE_IMEI_CONFIG_TEST_DATABASE_URL=mysql://test:test@127.0.0.1:3306/imei_config_parity \
+  cargo test -p device-api --lib device_configuration::imei_tests -- --include-ignored
+```
+
+Coverage includes active IMEI lookup, validation/error envelopes, settings-before-
+update failures, the pre-update response, repeated calls, duplicate serials,
+unchecked updates, and trigger-modified database state. Fixtures are synthetic;
+they do not constitute a replay against deployed Cloud.
+
+### Offline device locations
+
+`POST /device/DeviceStatus/reportOffLineDeviceLocations` (also under
+`/school_bus_cloud`) uses the existing Driver API Bearer/session authentication.
+Send `ReaxiumParameters.DeviceStatus` with `device_imei`, `user_id`, and `locations`.
+Each selected location supplies `latitude`, `longitude`, `speed`, `bearing`,
+`accuracy`, `lag_time`, `is_simulated`, and `location_date`.
+
+Cloud compatibility: only the last array element is inserted into `device_location`,
+with `is_reported_in_bulk=1`, using the active device found by serial. Earlier
+locations are ignored. Retries insert again. No status/activity updates or websocket
+notifications occur. No additional user/business ownership check is introduced.
+Success is HTTP 200 with `ReaxiumResponse` code 0, message `SUCCESSFUL REQUEST`,
+and object `[]`; handler validation/database errors use code 3 and object `[]`.
+Authentication failures retain Driver API HTTP 401 behavior.
+
+The SQL insert surfaces database errors. CakePHP's non-throwing `saveMany(false)`
+branch has no direct SQL equivalent; exact ORM marshalling/coercion and runtime-specific
+PHP malformed-input messages are not guaranteed identical. No Cloud database schema
+changes or new tables are required.
+
+Tests: `cargo test -p device-api offline_locations`. The ignored MySQL test requires
+an empty disposable schema via `OFFLINE_LOCATION_TEST_DATABASE_URL` and
+`--include-ignored`; it creates its own fixture tables.
+
+### Student route/stop assignments
+
+`POST /device/Users/getStudentRouteStopAssignments` and its `/school_bus_cloud`
+alias use the existing Driver API Bearer/session authentication. Request:
+`ReaxiumParameters.Users.user_id` (see the JSON example in `run-and-install/json`).
+Cloud's envelope/required-field/SQL-pattern validation codes are retained; PHP-empty
+IDs return code 2, `user_id is required`. No positive-ID, student-role, business,
+device-ownership, or route-status filter is added.
+
+Read-only queries join `route_users` to `routes`, then `stops_users` to `stops`
+for each assigned route, with a left join to `routes_stops_relationship` ordered by
+`order_stop`. Only `in_out=2` goes into `out_stops`; other values go into `in_stops`.
+`assigned_stops` is deduplicated globally by stop ID; runs and per-route stop lists
+retain duplicates. Stops without a matching route assignment are not included.
+Null display names/numbers become empty strings. There is no explicit route ordering.
+
+HTTP 200 success returns code 0, `SUCCESSFUL REQUEST`, and one object containing
+`user_id`, `assigned_runs`, `assigned_stops`, and `route_assignments`. Users with
+no matching routes (including nonexistent users) succeed with empty lists.
+Database errors return code 3 and an empty object array. No writes, websocket,
+queue, or activity effects occur. Existing Driver API authentication errors remain
+HTTP 401; Cloud's authentication/session implementation is not copied.
+
+Run `cargo test -p device-api student_assignments`. The ignored MySQL test needs
+a dedicated empty schema in `STUDENT_ASSIGNMENTS_TEST_DATABASE_URL`; it creates
+fixture tables and can be run with `--include-ignored`.

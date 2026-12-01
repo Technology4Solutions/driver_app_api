@@ -1,0 +1,20 @@
+{
+  "ReaxiumParameters": {
+    "DeviceStatus": {
+      "device_imei": "ACTUAL_DEVICE_SERIAL",
+      "user_id": 23422,
+      "locations": [
+        {
+          "latitude": 28.5383,
+          "longitude": -81.3792,
+          "speed": 25,
+          "bearing": 90,
+          "accuracy": 5,
+          "lag_time": 0,
+          "is_simulated": 0,
+          "location_date": "2026-12-01 10:00:00"
+        }
+      ]
+    }
+  }
+}
