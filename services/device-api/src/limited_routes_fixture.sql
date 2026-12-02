@@ -1,0 +1,17 @@
+CREATE TABLE routes(id_route BIGINT,route_number VARCHAR(50),route_name VARCHAR(50),route_address TEXT,routes_stops_count INT,start_time TIME,end_time TIME,route_type INT,overview_polyline TEXT,status_id INT,last_update DATETIME);
+INSERT INTO routes VALUES(1,'AM1','First',NULL,2,'08:00:00','09:00:00',1,NULL,1,'2026-12-01'),(2,'AM2','Second',NULL,0,NULL,NULL,1,NULL,1,'2026-12-02'),(3,'X','AM onlyname',NULL,0,NULL,NULL,1,NULL,1,'2026-12-03'),(4,'AM4','Inactive',NULL,0,NULL,NULL,1,NULL,0,'2026-12-04');
+CREATE TABLE business(business_id BIGINT,business_name VARCHAR(50),business_logo TEXT);
+INSERT INTO business VALUES(468,'School',NULL);
+CREATE TABLE business_routes(business_id BIGINT,id_route BIGINT);
+INSERT INTO business_routes VALUES(468,1),(468,2),(468,3),(468,4);
+CREATE TABLE routes_turn_by_turn(id BIGINT,id_route BIGINT,provider VARCHAR(50),data TEXT);
+INSERT INTO routes_turn_by_turn VALUES(1,1,'test','{"steps":[]}');
+CREATE TABLE stops(id_stop BIGINT,stop_number VARCHAR(50),stop_name VARCHAR(50),stop_latitude DOUBLE,stop_longitude DOUBLE,stop_address TEXT,stop_type_id INT);
+INSERT INTO stops VALUES(10,'S10','Ten',1,2,NULL,1),(20,'S20','Twenty',3,4,NULL,1);
+CREATE TABLE routes_stops_relationship(id_route BIGINT,id_stop BIGINT,order_stop INT,stop_ratio INT,stop_time TIME);
+INSERT INTO routes_stops_relationship VALUES(1,10,2,200,'08:30:00'),(1,20,1,NULL,NULL);
+CREATE TABLE business_stops(business_id BIGINT,id_stop BIGINT);
+INSERT INTO business_stops VALUES(468,10);
+CREATE TABLE stops_users(id_stop BIGINT,user_id BIGINT,id_route BIGINT,start_time TIME,end_time TIME,last_update DATETIME,in_out INT);
+INSERT INTO stops_users VALUES(10,123,1,'08:00:00','09:00:00','2026-12-01',1),(20,123,1,'08:00:00','09:00:00','2026-12-01',2);
+CREATE TABLE device_routes(device_id BIGINT,id_route BIGINT);

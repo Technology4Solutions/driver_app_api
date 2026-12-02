@@ -1,0 +1,14 @@
+CREATE TABLE users(user_id BIGINT,user_type_id INT,business_id BIGINT,status_id INT,first_name TEXT,first_last_name TEXT);
+INSERT INTO users VALUES(123,2,468,0,'Student','Test'),(124,1,468,1,'Not','Student'),(201,3,468,1,'Jane','Smith'),(202,3,468,1,'Bob','Zed'),(203,3,468,0,'Inactive','Parent');
+CREATE TABLE business_relationship(business_id_owner BIGINT,business_id_worker BIGINT);
+INSERT INTO business_relationship VALUES(500,468),(600,500);
+CREATE TABLE stakeholders(stakeholder_id BIGINT,user_id BIGINT);
+INSERT INTO stakeholders VALUES(1,201),(2,202),(3,203);
+CREATE TABLE users_relationship(user_id BIGINT,stakeholder_id BIGINT,stakeholder_type_id VARCHAR(100));
+INSERT INTO users_relationship VALUES(123,1,'1,2'),(123,1,'1'),(123,2,NULL),(123,3,'1');
+CREATE TABLE phone_numbers_relationship(user_id BIGINT,phone_number_id BIGINT);
+INSERT INTO phone_numbers_relationship VALUES(201,1),(201,2),(201,2);
+CREATE TABLE phone_numbers(phone_number_id BIGINT,phone_number TEXT);
+INSERT INTO phone_numbers VALUES(1,' 12345678 '),(2,'5678');
+CREATE TABLE stakeholder_type(stakeholder_type_id INT,stakeholder_type_name TEXT);
+INSERT INTO stakeholder_type VALUES(1,'Parent'),(2,'Pickup');

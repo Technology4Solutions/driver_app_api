@@ -1409,3 +1409,179 @@ HTTP 401; Cloud's authentication/session implementation is not copied.
 Run `cargo test -p device-api student_assignments`. The ignored MySQL test needs
 a dedicated empty schema in `STUDENT_ASSIGNMENTS_TEST_DATABASE_URL`; it creates
 fixture tables and can be run with `--include-ignored`.
+
+### Limited route downloads
+
+`POST /device/Device/downloadLimitedRoutes` (also under `/school_bus_cloud`)
+uses existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.Device` with `business_id`, `route_filter`, `deviceId`, `limit`.
+All four fields are required. Cloud's unchecked builder result is preserved:
+validation errors become code 3, `Route filter is not provided in the request`.
+The PHP-style integer limit must be positive; no maximum is added.
+
+Only active routes associated with the business are selected. Case-insensitive
+substring number matches take priority; name matches are used only when there
+are no number matches. Results are ordered by last_update descending and limited.
+Responses include route details, ordered stops, stop business metadata, assignment
+rows, duplicated route-level user summaries, and either one turn-by-turn record
+in an array or null. Unassociated stops remain through the left business join.
+No matches return code 3, `No route information found for the given filter`.
+Handler errors use HTTP 200 with code 3 and object []; success uses code 0,
+`SUCCESSFUL REQUEST`, and an array of routes. SQL error wording may differ from PHP.
+
+`deviceId` is accepted but unused, matching Cloud. This endpoint performs no device
+check, device-route association, database writes, queue publication, or websocket
+notification. Authentication retains Driver API's HTTP 401 behavior.
+
+Run `cargo test -p device-api limited_routes`; the ignored integration test requires
+an empty dedicated schema via `LIMITED_ROUTES_TEST_DATABASE_URL` and
+`--include-ignored`. It creates synthetic fixture tables.
+
+### Associate downloaded routes to a device
+
+`POST /device/Device/associateRoutesToDevice` and its `/school_bus_cloud` alias
+use existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.Device` with `deviceId` and a nonempty `routeIds` array.
+Cloud's unchecked validation result is preserved: builder errors become code 3,
+`Valid deviceId is required`. A nonpositive integer device ID produces that same
+error; invalid/empty routeIds produce `routeIds must be a non-empty array`.
+IDs use PHP-style integer casts, and nonpositive route IDs are silently skipped.
+
+For each positive route ID, active-route start/end times are loaded, with missing
+or null values defaulted to `00:00:00`. The first matching device_routes record is
+updated by primary key, or a new record is inserted with session_uid=0. Existing
+session_uid values and unrelated associations are preserved. last_update uses UTC,
+matching Cloud bootstrap. Missing/inactive routes still get default-time association
+attempts. There is no device/business ownership check, batch transaction, deletion,
+deduplication, or websocket/queue publication. Repeated IDs are processed again;
+concurrent requests have Cloud's same duplicate-insert race. Earlier saves remain
+when a later database exception occurs.
+
+HTTP 200 success uses code 0, `SUCCESSFUL REQUEST`, and object
+`[{"message":"Routes associated to device successfully"}]`. Handler errors use
+code 3, exception message, and object []. Requests containing only skipped IDs
+succeed. Authentication retains Driver API HTTP 401. SQL errors are surfaced;
+CakePHP's non-throwing ORM save(false) branch and runtime-specific error text have
+no exact SQL equivalent. No schema migration is needed.
+
+Tests: `cargo test -p device-api device_route_associations`; the ignored MySQL
+test requires a dedicated empty `ROUTE_ASSOCIATIONS_TEST_DATABASE_URL` schema and
+`--include-ignored`. It creates synthetic fixture tables.
+
+### Route information by device and route ID
+
+`POST /Routes/getRouteInformationById` and `/school_bus_cloud/Routes/getRouteInformationById`
+use existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.Routes` with `id_route` and `device_id`. Cloud's shared envelope,
+required-field, and SQL-pattern checks retain their response codes/messages;
+no positive-ID check is added. No `/api` prefix is used.
+
+The first device_routes association with an active matching route supplies the
+route's details and association start/end times. No separate active-device or
+business-ownership check is added. Active route groups and associated stops are
+included. Stops have no explicit ordering or active-status filter; stop_type_id
+comes from the stop_type association. Each stop has the first associated business
+(ID/name), or null. No passengers, stop_time, or navigation data is returned.
+
+Success is HTTP 200, code 0, `SUCCESSFUL REQUEST`, with one route object.
+An unassigned/missing/inactive route gives code 3, object [], and
+`There is no route information by route id: <id> and device_id: <device>`.
+Database errors use code 3 and may have SQLx-specific wording. Authentication
+retains Driver API HTTP 401 behavior. No database writes, queue, or websocket
+notifications occur. No schema changes are needed.
+
+Run `cargo test -p device-api route_information`. Its ignored MySQL test requires
+an empty dedicated `ROUTE_INFORMATION_TEST_DATABASE_URL` schema and
+`--include-ignored`; it creates synthetic fixture tables.
+
+### Student guardian contacts
+
+`POST /device/Users/getStudentGuardianContact` and its `/school_bus_cloud` alias
+use existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.Users` with `user_id` and `business_id`. Shared JSON, required
+non-null-field and SQL-pattern validation responses are preserved. PHP-empty values
+return code 2, `user_id and business_id are required`.
+
+The user must have user_type_id=2; no active-student filter is applied. The supplied
+business must own the student's business directly or equal it. Business 1 bypasses
+the business condition. This matches Cloud's supplied-business scope; no additional
+binding to the caller/device is introduced. Out-of-scope/missing/nonstudent users
+succeed with an empty guardian list. Ownership is one level, not recursive.
+
+Contacts follow users_relationship -> stakeholders -> active guardian users.
+Phones and comma-separated stakeholder types are left-joined; FIND_IN_SET handles
+multiple types. Results are ordered by guardian last name and collapsed by guardian
+user ID. Names use first_name + first_last_name, trimmed. Distinct nonempty phones
+and types are concatenated with comma-space; whole entries are deduplicated
+case-insensitively. Missing phone/type becomes an empty string. No guardian IDs,
+email, addresses, or other student fields are returned.
+
+HTTP 200 success is code 0, `SUCCESSFUL REQUEST`, and one object containing
+`user_id` and `guardians`, whose items have guardian_name, guardian_phone, guardian_type.
+Handler exceptions use code 3 and object []; SQLx error wording may differ from PHP.
+Existing Driver API authentication retains HTTP 401. This is read-only, with no
+activity, audit, queue, or websocket writes. No schema migration is required.
+
+Run `cargo test -p device-api guardian_contacts`; its ignored MySQL test requires
+an empty dedicated `GUARDIAN_CONTACTS_TEST_DATABASE_URL` schema and
+`--include-ignored`. It creates synthetic fixture tables.
+
+### Worker businesses
+
+`POST /Business/allBusinessWorkers` and its `/school_bus_cloud` alias use existing
+Driver API Bearer/session authentication. Send `ReaxiumParameters.Business.business_id`.
+As in Cloud, only presence of a non-null ReaxiumParameters envelope is checked:
+missing/invalid envelopes return code 1, `Invalid Json Object`; missing nested
+fields return code 3, `Internal Server Error, Please contact with the api administrator`.
+No shared required-field, SQL-pattern, positive-ID or caller-business checks are added.
+A supplied null business_id matches no rows. Query values are bound parameters.
+
+The endpoint returns all business columns for direct worker relationships with
+status_id=1, business_master_id=1, and business_type_id=1. The owner need not exist
+or be active. No recursive ownership, sorting, deduplication or pagination is applied.
+Duplicate relationship rows produce duplicate business records. No matches succeed
+with an empty object array. Success is HTTP 200, code 0, `SUCCESSFUL REQUEST`;
+database/handler errors use HTTP 200, code 3 and the generic internal-error message.
+Authentication retains Driver API HTTP 401. No writes, websocket or queue events,
+or schema changes are involved.
+
+Run `cargo test -p device-api business_workers`. The ignored MySQL test requires
+an empty dedicated `BUSINESS_WORKERS_TEST_DATABASE_URL` schema and
+`--include-ignored`; it creates synthetic fixture tables.
+
+### Change tablet bus assignment
+
+`POST /device/Bus/changeNumber` and `/school_bus_cloud/device/Bus/changeNumber`
+use existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.Bus.device_id` and `bus_number`; `user_id`, `old_bus_number`,
+and `force` are optional. Shared validation failures retain the message but use
+code 3. Only literal JSON boolean true enables force.
+
+Cloud's order is preserved: check the active target bus's first current device
+relationship (without status filtering), then the most recent traffic in the last
+180 minutes joined to an existing device. Both conflicts block unless forced.
+Relationship conflict IDs compare as strings; recent-traffic IDs compare loosely.
+If supplied/non-null, user_id must share a business_bus business with the bus;
+force does not bypass this and no active-user check is added. The active bus is
+looked up again before reassignment. old_bus_number affects logging only in Cloud
+and does not affect persistence. No device active/existence/ownership check is added.
+
+If already assigned to the same device after validation, no write occurs. Otherwise
+existing target-bus relations are deleted, then requesting-device relations are
+deleted, then a new bus_device_relationship is inserted with status_id=1 and
+assign_date in America/New_York. No batch transaction is used; deletions survive
+later insert exceptions. No device_activity/status/traffic writes or websocket/
+queue events occur. No schema changes are needed.
+
+Success is HTTP 200, code 0, `SUCCESSFUL REQUEST`, object []. Handler errors use
+HTTP 200, code 3, exception message, object []. Conflict message:
+`Bus number is not available as it is currently in use by another tablet. Please contact your supervisor.`
+Missing active bus or failed optional business check:
+`Bus number does not exist. Please contact your supervisor`.
+Existing Driver API authentication retains HTTP 401. SQLx exception wording can
+differ from PHP; CakePHP's non-throwing save(false) ORM branch has no exact SQL equivalent.
+
+Run `cargo test -p device-api bus_change`. The ignored MySQL test requires an empty
+dedicated `BUS_CHANGE_TEST_DATABASE_URL` schema and `--include-ignored` and creates
+synthetic fixture tables. It verifies force behavior, conflicts, optional scope,
+retries, reassignment cleanup and partial failure.

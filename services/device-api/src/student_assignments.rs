@@ -53,7 +53,7 @@ fn display(value: &Value) -> Value {
     }
 }
 // PHP's explicit (int) casts also accept numeric prefixes in strings.
-fn integer(value: &Value) -> i64 {
+pub(crate) fn integer(value: &Value) -> i64 {
     if let Value::Bool(b) = value {
         return i64::from(*b);
     }

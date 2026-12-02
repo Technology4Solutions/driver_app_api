@@ -49,7 +49,19 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
     // their JSON/header error envelopes and acceptance of raw JSON with form headers.
     if matches!(
         request.uri().path(),
-        "/device/Users/getStudentRouteStopAssignments"
+        "/device/Bus/changeNumber"
+            | "/school_bus_cloud/device/Bus/changeNumber"
+            | "/Business/allBusinessWorkers"
+            | "/school_bus_cloud/Business/allBusinessWorkers"
+            | "/device/Users/getStudentGuardianContact"
+            | "/school_bus_cloud/device/Users/getStudentGuardianContact"
+            | "/Routes/getRouteInformationById"
+            | "/school_bus_cloud/Routes/getRouteInformationById"
+            | "/device/Device/associateRoutesToDevice"
+            | "/school_bus_cloud/device/Device/associateRoutesToDevice"
+            | "/device/Device/downloadLimitedRoutes"
+            | "/school_bus_cloud/device/Device/downloadLimitedRoutes"
+            | "/device/Users/getStudentRouteStopAssignments"
             | "/school_bus_cloud/device/Users/getStudentRouteStopAssignments"
             | "/device/DeviceStatus/reportOffLineDeviceLocations"
             | "/school_bus_cloud/device/DeviceStatus/reportOffLineDeviceLocations"

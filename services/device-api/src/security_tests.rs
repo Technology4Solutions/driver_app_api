@@ -73,6 +73,12 @@ async fn all_protected_aliases_return_real_401_without_reading_body_or_database(
         "/Synchro/synchronizeAccess",
         "/ReaXiumDevice/downloadDeviceConfiguration",
         "/device/Device/config",
+        "/device/Bus/changeNumber",
+        "/Business/allBusinessWorkers",
+        "/device/Users/getStudentGuardianContact",
+        "/Routes/getRouteInformationById",
+        "/device/Device/associateRoutesToDevice",
+        "/device/Device/downloadLimitedRoutes",
         "/device/Users/getStudentRouteStopAssignments",
         "/device/DeviceStatus/reportOffLineDeviceLocations",
         "/Alarm/sendNotification",
@@ -86,6 +92,10 @@ async fn all_protected_aliases_return_real_401_without_reading_body_or_database(
                 !p.starts_with("/school_bus_cloud/api/")
                     && (!p.starts_with("/school_bus_cloud/device/")
                         || p == "/school_bus_cloud/device/Device/config"
+                        || p == "/school_bus_cloud/device/Bus/changeNumber"
+                        || p == "/school_bus_cloud/device/Users/getStudentGuardianContact"
+                        || p == "/school_bus_cloud/device/Device/associateRoutesToDevice"
+                        || p == "/school_bus_cloud/device/Device/downloadLimitedRoutes"
                         || p == "/school_bus_cloud/device/Users/getStudentRouteStopAssignments"
                         || p
                             == "/school_bus_cloud/device/DeviceStatus/reportOffLineDeviceLocations")
