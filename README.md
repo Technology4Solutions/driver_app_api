@@ -1585,3 +1585,34 @@ Run `cargo test -p device-api bus_change`. The ignored MySQL test requires an em
 dedicated `BUS_CHANGE_TEST_DATABASE_URL` schema and `--include-ignored` and creates
 synthetic fixture tables. It verifies force behavior, conflicts, optional scope,
 retries, reassignment cleanup and partial failure.
+
+### Student notice flag sync
+
+`POST /StudentNoticeFlag/syncForDevice` and its `/school_bus_cloud` alias use
+existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.StudentNoticeFlag.business_id`, optionally `since`.
+Shared envelope/required-field/SQL-pattern validation errors retain their messages
+and return code 3. business_id uses PHP integer conversion, without a positive-ID
+or caller/device-business check. since is not separately format-validated.
+
+Without since (or with null), only active flags whose date window contains the
+DB CURRENT_DATE inclusively are returned. With any non-null since, only
+updated_at > since is applied: inactive, expired, and future flags are included.
+Both modes filter by exact business ID and order by updated_at then id ascending.
+There is no pagination or device-specific cursor. Success is HTTP 200, code 0,
+`SUCCESSFUL REQUEST`, object [{flags: [...], server_time: "YYYY-MM-DD HH:MM:SS"}].
+Flags contain id,user_id,business_id,label,start_date,end_date,active,updated_at;
+raw SQL date strings are preserved rather than converted to ISO entity dates.
+server_time uses PHP Cloud's UTC clock convention. Empty results succeed.
+Handler exceptions return code 3 and object []; SQLx error wording may differ.
+Existing Driver API authentication retains HTTP 401.
+
+This endpoint performs no writes, audit/activity updates, queue or websocket events,
+or migrations. The existing student_notice_flag table must be available. It does
+not generate expiry updates or deletion tombstones; tablets must evaluate dates
+or perform full syncs to handle time-only expiry.
+
+Run `cargo test -p device-api student_notice_flags`. The ignored MySQL test requires
+an empty dedicated `NOTICE_FLAGS_TEST_DATABASE_URL` schema and `--include-ignored`;
+it creates synthetic fixture data and verifies both modes, boundaries, ordering,
+isolation by business, raw dates, server time and read-only behavior.

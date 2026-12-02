@@ -73,6 +73,7 @@ async fn all_protected_aliases_return_real_401_without_reading_body_or_database(
         "/Synchro/synchronizeAccess",
         "/ReaXiumDevice/downloadDeviceConfiguration",
         "/device/Device/config",
+        "/StudentNoticeFlag/syncForDevice",
         "/device/Bus/changeNumber",
         "/Business/allBusinessWorkers",
         "/device/Users/getStudentGuardianContact",

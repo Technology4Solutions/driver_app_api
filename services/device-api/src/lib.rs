@@ -17,6 +17,7 @@ pub mod limited_routes;
 pub mod offline_locations;
 pub mod route_information;
 pub mod student_assignments;
+pub mod student_notice_flags;
 pub mod telemetry;
 pub mod traffic_attendance;
 pub mod user_access;
@@ -27,6 +28,14 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
+        .route(
+            "/StudentNoticeFlag/syncForDevice",
+            axum::routing::post(student_notice_flags::sync),
+        )
+        .route(
+            "/school_bus_cloud/StudentNoticeFlag/syncForDevice",
+            axum::routing::post(student_notice_flags::sync),
+        )
         .route(
             "/device/Bus/changeNumber",
             axum::routing::post(bus_change::change),
