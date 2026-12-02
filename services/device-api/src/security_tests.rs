@@ -69,6 +69,19 @@ async fn all_protected_aliases_return_real_401_without_reading_body_or_database(
         "/DeviceTraffic/endAMergedRoute",
         "/DeviceTraffic/interruptAMergedRoute",
         "/UserAccess/executeAnAccessOfAUserInABus",
+        "/Synchro/synchronizeDeviceAccess",
+        "/Synchro/synchronizeAccess",
+        "/ReaXiumDevice/downloadDeviceConfiguration",
+        "/device/Device/config",
+        "/StudentNoticeFlag/syncForDevice",
+        "/device/Bus/changeNumber",
+        "/Business/allBusinessWorkers",
+        "/device/Users/getStudentGuardianContact",
+        "/Routes/getRouteInformationById",
+        "/device/Device/associateRoutesToDevice",
+        "/device/Device/downloadLimitedRoutes",
+        "/device/Users/getStudentRouteStopAssignments",
+        "/device/DeviceStatus/reportOffLineDeviceLocations",
         "/Alarm/sendNotification",
         "/Alarm/sendNextStopNotification",
         "/Alarm/sendSkippedStopNotification",
@@ -78,7 +91,15 @@ async fn all_protected_aliases_return_real_401_without_reading_body_or_database(
             .into_iter()
             .filter(|p| {
                 !p.starts_with("/school_bus_cloud/api/")
-                    && !p.starts_with("/school_bus_cloud/device/")
+                    && (!p.starts_with("/school_bus_cloud/device/")
+                        || p == "/school_bus_cloud/device/Device/config"
+                        || p == "/school_bus_cloud/device/Bus/changeNumber"
+                        || p == "/school_bus_cloud/device/Users/getStudentGuardianContact"
+                        || p == "/school_bus_cloud/device/Device/associateRoutesToDevice"
+                        || p == "/school_bus_cloud/device/Device/downloadLimitedRoutes"
+                        || p == "/school_bus_cloud/device/Users/getStudentRouteStopAssignments"
+                        || p
+                            == "/school_bus_cloud/device/DeviceStatus/reportOffLineDeviceLocations")
             })
         {
             for token in [

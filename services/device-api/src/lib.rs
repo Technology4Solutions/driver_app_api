@@ -1,12 +1,23 @@
 mod access_control;
 pub mod auth;
 mod auth_sessions;
+pub mod bus_change;
+pub mod business_workers;
 pub mod database;
 pub mod device_access;
 pub mod device_attendance;
+pub mod device_configuration;
+pub mod device_route_associations;
 pub mod device_status;
+pub mod device_sync;
 pub mod device_traffic;
+pub mod guardian_contacts;
 mod json_body;
+pub mod limited_routes;
+pub mod offline_locations;
+pub mod route_information;
+pub mod student_assignments;
+pub mod student_notice_flags;
 pub mod telemetry;
 pub mod traffic_attendance;
 pub mod user_access;
@@ -17,6 +28,110 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
+        .route(
+            "/StudentNoticeFlag/syncForDevice",
+            axum::routing::post(student_notice_flags::sync),
+        )
+        .route(
+            "/school_bus_cloud/StudentNoticeFlag/syncForDevice",
+            axum::routing::post(student_notice_flags::sync),
+        )
+        .route(
+            "/device/Bus/changeNumber",
+            axum::routing::post(bus_change::change),
+        )
+        .route(
+            "/school_bus_cloud/device/Bus/changeNumber",
+            axum::routing::post(bus_change::change),
+        )
+        .route(
+            "/Business/allBusinessWorkers",
+            axum::routing::post(business_workers::all),
+        )
+        .route(
+            "/school_bus_cloud/Business/allBusinessWorkers",
+            axum::routing::post(business_workers::all),
+        )
+        .route(
+            "/device/Users/getStudentGuardianContact",
+            axum::routing::post(guardian_contacts::get),
+        )
+        .route(
+            "/school_bus_cloud/device/Users/getStudentGuardianContact",
+            axum::routing::post(guardian_contacts::get),
+        )
+        .route(
+            "/Routes/getRouteInformationById",
+            axum::routing::post(route_information::get),
+        )
+        .route(
+            "/school_bus_cloud/Routes/getRouteInformationById",
+            axum::routing::post(route_information::get),
+        )
+        .route(
+            "/device/Device/associateRoutesToDevice",
+            axum::routing::post(device_route_associations::associate),
+        )
+        .route(
+            "/school_bus_cloud/device/Device/associateRoutesToDevice",
+            axum::routing::post(device_route_associations::associate),
+        )
+        .route(
+            "/device/Device/downloadLimitedRoutes",
+            axum::routing::post(limited_routes::download),
+        )
+        .route(
+            "/school_bus_cloud/device/Device/downloadLimitedRoutes",
+            axum::routing::post(limited_routes::download),
+        )
+        .route(
+            "/device/Users/getStudentRouteStopAssignments",
+            axum::routing::post(student_assignments::get),
+        )
+        .route(
+            "/school_bus_cloud/device/Users/getStudentRouteStopAssignments",
+            axum::routing::post(student_assignments::get),
+        )
+        .route(
+            "/device/DeviceStatus/reportOffLineDeviceLocations",
+            axum::routing::post(offline_locations::report),
+        )
+        .route(
+            "/school_bus_cloud/device/DeviceStatus/reportOffLineDeviceLocations",
+            axum::routing::post(offline_locations::report),
+        )
+        .route(
+            "/device/Device/config",
+            axum::routing::post(device_configuration::config),
+        )
+        .route(
+            "/school_bus_cloud/device/Device/config",
+            axum::routing::post(device_configuration::config),
+        )
+        .route(
+            "/ReaXiumDevice/downloadDeviceConfiguration",
+            axum::routing::post(device_configuration::download),
+        )
+        .route(
+            "/school_bus_cloud/ReaXiumDevice/downloadDeviceConfiguration",
+            axum::routing::post(device_configuration::download),
+        )
+        .route(
+            "/Synchro/synchronizeAccess",
+            axum::routing::post(device_sync::synchronize_access),
+        )
+        .route(
+            "/school_bus_cloud/Synchro/synchronizeAccess",
+            axum::routing::post(device_sync::synchronize_access),
+        )
+        .route(
+            "/Synchro/synchronizeDeviceAccess",
+            axum::routing::post(device_sync::synchronize_device_access),
+        )
+        .route(
+            "/school_bus_cloud/Synchro/synchronizeDeviceAccess",
+            axum::routing::post(device_sync::synchronize_device_access),
+        )
         .route(
             "/api/DeviceAccess/bulkUserAccess",
             axum::routing::post(device_access::bulk_user_access),

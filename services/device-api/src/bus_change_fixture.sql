@@ -1,0 +1,11 @@
+CREATE TABLE bus(bus_id BIGINT,bus_number VARCHAR(50),status_id INT);
+INSERT INTO bus VALUES(1,'A',1),(2,'B',1),(3,'C',1),(4,'INACTIVE',0);
+CREATE TABLE bus_device_relationship(id BIGINT AUTO_INCREMENT PRIMARY KEY,bus_id BIGINT,device_id BIGINT,status_id INT,assign_date DATETIME);
+INSERT INTO bus_device_relationship(bus_id,device_id,status_id,assign_date) VALUES(1,936,0,'2000-01-01'),(2,935,1,'2000-01-01');
+CREATE TABLE reaxium_device(device_id BIGINT,status_id INT);
+INSERT INTO reaxium_device VALUES(935,1),(936,0);
+CREATE TABLE device_traffic(device_id BIGINT,bus_info VARCHAR(50),traffic_date DATETIME);
+CREATE TABLE users(user_id BIGINT,business_id BIGINT,status_id INT);
+INSERT INTO users VALUES(123,468,0);
+CREATE TABLE business_bus(bus_id BIGINT,business_id BIGINT);
+INSERT INTO business_bus VALUES(1,468);

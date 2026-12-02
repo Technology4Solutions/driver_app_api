@@ -1,0 +1,8 @@
+{
+  "ReaxiumParameters": {
+    "ReaXiumDevice": {
+      "device_id": 935,
+      "device_imei": "ACTUAL_DEVICE_SERIAL"
+    }
+  }
+}
