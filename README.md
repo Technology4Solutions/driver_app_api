@@ -1963,3 +1963,31 @@ Run `cargo test -p device-api device_user_search`. Its ignored MySQL test requir
 an empty dedicated DEVICE_USER_SEARCH_TEST_DATABASE_URL schema and --include-ignored.
 Synthetic fixtures verify scope branches, active filtering, ordering, direct-only
 ownership, missing/null associations, broad searches, SQL dates and empty results.
+
+### Preparing asset storage during deployment
+
+Full-stack deployments automatically source `ci_cd/prepare-assets.sh` before pulling
+images or changing running workloads. It exports the three required bind-mount paths,
+using Cloud's existing host layout by default:
+
+- USER_PICTURE_HOST_PATH=/var/www/html/assets/reaxium_user_images
+- REFERRAL_PHOTO_HOST_PATH=/var/www/html/assets/referral_photos
+- INSPECTION_PHOTO_HOST_PATH=/var/www/html/assets/inspection_photos
+
+Export absolute overrides before running deploy.sh when storage is mounted elsewhere.
+The script creates missing directories and grants container UID 65532 rwX access to
+existing photos and default ACL access for new files. Existing ownership and files
+are preserved. It does not use chmod 777 or change the Cloud web user's ownership.
+The host needs `setfacl` (Ubuntu package `acl`) and the deploy account needs ownership
+permissions or passwordless sudo for the asset directories. A failure stops deployment
+before dependency/API image updates. It can also be run directly:
+
+```bash
+bash ci_cd/prepare-assets.sh
+```
+
+In a multi-node Swarm, run preparation on every node hosting API replicas and use
+storage shared with the assets server. App-only image updates preserve existing
+mounts; select FULL_STACK in Jenkins when first applying these asset mounts.
+No additional Jenkins step or runtime Vault key is needed for the default paths:
+Jenkins already invokes deploy.sh, which exports them in its own shell.

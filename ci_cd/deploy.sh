@@ -82,6 +82,11 @@ if [[ "$mode" == app ]]; then
   stage="checking existing API service $service (use FULL_STACK to repair a partial stack)"
   docker service inspect "$service" >/dev/null
 fi
+if [[ "$mode" == all ]]; then
+  stage='preparing shared asset directories'
+  source ci_cd/prepare-assets.sh
+  prepare_asset_directories
+fi
 stage="pulling API image $image"
 docker pull "$image"
 force_args=(); if $force; then force_args=(--force); fi

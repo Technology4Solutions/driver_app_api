@@ -223,10 +223,41 @@ if a[:2]==['service','inspect'] and '--format' in a:
 ''')
         mock.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.path)+':'+os.environ['PATH'], MOCK_LOG=str(self.log))
+        self.env.update(USER_PICTURE_HOST_PATH=str(self.path / 'assets' / 'users'),
+                        REFERRAL_PHOTO_HOST_PATH=str(self.path / 'assets' / 'referrals'),
+                        INSPECTION_PHOTO_HOST_PATH=str(self.path / 'assets' / 'inspections'))
 
     def run_script(self, name, *args, **env):
         return subprocess.run(['bash', str(self.path / 'ci_cd' / name), *args],
                               env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
+
+    def test_asset_script_preserves_ownership_and_exports_paths(self):
+        directory = Path(self.env['USER_PICTURE_HOST_PATH'])
+        directory.mkdir(parents=True)
+        photo = directory / 'existing.jpg'
+        photo.write_bytes(b'photo')
+        owner = photo.stat().st_uid
+        command = 'source ci_cd/prepare-assets.sh; prepare_asset_directories; python3 -c \'import os; print(os.environ["USER_PICTURE_HOST_PATH"])\''
+        result = subprocess.run(['bash', '-euc', command], cwd=self.path,
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(directory), result.stdout)
+        self.assertEqual(photo.stat().st_uid, owner)
+        self.assertEqual(photo.read_bytes(), b'photo')
+        acl = subprocess.check_output(['getfacl', '-cpn', str(photo)], text=True)
+        self.assertIn('user:65532:rw-', acl)
+        acl = subprocess.check_output(['getfacl', '-cpn', str(directory)], text=True)
+        self.assertIn('default:user:65532:rwx', acl)
+        # Re-running setup must be harmless and keep existing files.
+        self.assertEqual(self.run_script('prepare-assets.sh').returncode, 0)
+
+    def test_bad_asset_path_stops_before_workload_updates(self):
+        result = self.run_script('deploy.sh', '--client', 'TEST', '--env', 'DEV', '--all',
+                                 USER_PICTURE_HOST_PATH='relative/path')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('preparing shared asset directories', result.stderr)
+        self.assertNotIn('stack deploy --with-registry-auth', self.log.read_text())
+        self.assertNotIn('pull ', self.log.read_text())
 
     def test_versioning_and_failed_push(self):
         for bump, expected in [('patch','1.2.4'), ('minor','1.3.0'), ('major','2.0.0')]:
