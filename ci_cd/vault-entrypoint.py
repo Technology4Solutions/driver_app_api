@@ -35,7 +35,7 @@ def configuration(environ, bundle, mode):
     result = dict(environ)
     # Export only application configuration, never arbitrary executable/shell settings.
     allowed = ('DB_', 'DEVICE_STATUS_', 'DEVICE_ACCESS_', 'DEVICE_ATTENDANCE_', 'TRAFFIC_ATTENDANCE_', 'VISION_')
-    exact = {'ANNOUNCEMENTS_URL', 'ANNOUNCEMENTS_USERNAME', 'ANNOUNCEMENTS_PASSWORD', 'CLIENT_NAME', 'PASSWORD_GENERATION', 'BROADCAST_ENABLED', 'DEVICES_API_EXPORT_DEVICE_STATUS_URL',
+    exact = {'ANNOUNCEMENTS_URL', 'ANNOUNCEMENTS_USERNAME', 'ANNOUNCEMENTS_PASSWORD', 'CLIENT_NAME', 'PASSWORD_GENERATION', 'BROADCAST_ENABLED', 'DEVICES_API_EXPORT_DEVICE_STATUS_URL', 'ASSETS_SERVER_FOLDER',
              'RABBITMQ_URL', 'REDIS_URL', 'LOG_LEVEL', 'DISPATCHER_USERNAME', 'DISPATCHER_PASSWORD', 'REAXIUM_API_JWT_SECRET'}
     for key, value in bundle.items():
         if value is not None and (key.startswith(allowed) or key in exact):

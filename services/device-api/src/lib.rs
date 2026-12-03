@@ -1,4 +1,5 @@
 mod access_control;
+pub mod biometric;
 pub mod auth;
 mod auth_sessions;
 pub mod bus_change;
@@ -14,17 +15,22 @@ pub mod device_sync;
 pub mod device_traffic;
 pub mod device_user_search;
 pub mod guardian_contacts;
+pub mod inspection_photo;
 mod json_body;
 pub mod limited_routes;
 pub mod offline_locations;
 pub mod password_recovery;
+pub mod referral_photo;
 pub mod route_information;
+pub mod rfid;
+pub mod seating_chart_sync;
 pub mod student_assignments;
 pub mod student_notice_flags;
 pub mod telemetry;
 pub mod traffic_attendance;
 pub mod user_access;
 pub mod user_creation;
+pub mod user_photo;
 
 use axum::{middleware, routing::get, Router};
 use telemetry::Metrics;
@@ -32,6 +38,78 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
+        .route(
+            "/seating_chart/SeatingChart/sync",
+            axum::routing::post(seating_chart_sync::sync),
+        )
+        .route(
+            "/school_bus_cloud/seating_chart/SeatingChart/sync",
+            axum::routing::post(seating_chart_sync::sync),
+        )
+        .route(
+            "/Inspection/uploadPhoto",
+            axum::routing::post(inspection_photo::upload),
+        )
+        .route(
+            "/school_bus_cloud/Inspection/uploadPhoto",
+            axum::routing::post(inspection_photo::upload),
+        )
+        .route(
+            "/Referral/uploadPhoto",
+            axum::routing::post(referral_photo::upload),
+        )
+        .route(
+            "/school_bus_cloud/Referral/uploadPhoto",
+            axum::routing::post(referral_photo::upload),
+        )
+        .route(
+            "/Users/uploadAPictureFromDevice",
+            axum::routing::post(user_photo::upload),
+        )
+        .route(
+            "/school_bus_cloud/Users/uploadAPictureFromDevice",
+            axum::routing::post(user_photo::upload),
+        )
+        .route(
+            "/RFID/lookupIfIsAvailableRFIDCard",
+            axum::routing::post(rfid::lookup_available_card),
+        )
+        .route(
+            "/school_bus_cloud/RFID/lookupIfIsAvailableRFIDCard",
+            axum::routing::post(rfid::lookup_available_card),
+        )
+        .route(
+            "/RFID/resetAnRfidCardFromSystem",
+            axum::routing::post(rfid::reset_card),
+        )
+        .route(
+            "/school_bus_cloud/RFID/resetAnRfidCardFromSystem",
+            axum::routing::post(rfid::reset_card),
+        )
+        .route(
+            "/RFID/validateRFIDCard",
+            axum::routing::post(rfid::validate_card),
+        )
+        .route(
+            "/school_bus_cloud/RFID/validateRFIDCard",
+            axum::routing::post(rfid::validate_card),
+        )
+        .route(
+            "/RFID/saveRFIDInformation",
+            axum::routing::post(rfid::save_information),
+        )
+        .route(
+            "/school_bus_cloud/RFID/saveRFIDInformation",
+            axum::routing::post(rfid::save_information),
+        )
+        .route(
+            "/Biometric/biometricAccess",
+            axum::routing::post(biometric::access),
+        )
+        .route(
+            "/school_bus_cloud/Biometric/biometricAccess",
+            axum::routing::post(biometric::access),
+        )
         .route(
             "/Users/allUsersWithFilterForDevice",
             axum::routing::post(device_user_search::search),

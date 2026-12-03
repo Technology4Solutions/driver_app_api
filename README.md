@@ -1035,6 +1035,154 @@ WHERE topic = 'DEVICE_ACCESS' ORDER BY id DESC LIMIT 10;
 ```
 
 
+## Seating chart sync
+
+`POST /seating_chart/SeatingChart/sync` and its `/school_bus_cloud` alias accept
+JSON under `ReaxiumParameters.SeatingChart` with `busNumber` and
+`seatsOutOfSync`. The endpoint validates the request, stores the seat list as
+JSON in `seating_chart_message`, sets `created_at` to America/New_York wall time,
+and leaves `processed_at` null. It returns `ReaxiumResponse` code `0`, message
+`SUCCESSFUL REQUEST`, and an empty object array after the insert. Validation
+and database errors return code `3` with an empty object array. Driver API uses
+its existing Bearer token.
+
+The Cloud `SeatingChartMessage` job consumes these rows later, checks seat
+ownership and timestamps, applies accepted changes, and writes audit rows. The
+driver API and Cloud job must use the same database for the queued uploads to
+be processed.
+
+## Inspection photo upload
+
+`POST /Inspection/uploadPhoto` and `/school_bus_cloud/Inspection/uploadPhoto`
+accept multipart form data with a `photo` file, `inspection_form_id`, `device_id`,
+optional `photo_uid`, and optional `file_name`. JPEG, PNG, and GIF uploads are
+limited to 2 MiB. The endpoint verifies that the inspection form line exists,
+sanitizes the device ID and photo UID, and writes the file to
+`INSPECTION_PHOTO_FOLDER_FULL_PATH` (default
+`/var/www/html/assets/inspection_photos/`). It inserts the public URL, filename,
+and UTC creation time into `inspection_form_photo`.
+
+A retry with the same inspection form ID and nonempty photo UID returns the
+existing URL with `duplicate: true`. A new upload returns `photo_url` and
+`file_name` in a one-element `ReaxiumResponse.object` array with code `0` and
+message `SUCCESSFUL REQUEST`. Validation, file, and database failures return
+code `3` and the Cloud error message. Driver API uses its existing Bearer token.
+
+Set `INSPECTION_PHOTO_HOST_PATH` to a writable directory shared with the asset
+server serving `ASSETS_SERVER_FOLDER/inspection_photos/`. Every Swarm node
+hosting an API replica needs access to that directory; a full stack update adds
+the mount to an existing service.
+
+## Referral photo upload
+
+`POST /Referral/uploadPhoto` and `/school_bus_cloud/Referral/uploadPhoto` accept
+multipart form data with a `photo` file and fields `referral_id`, `device_id`,
+optional `photo_uid`, and optional `file_name`. Older clients can send JSON under
+`ReaxiumParameters.Referral` with `referral_id`, `device_id`, `photo_base64`, and
+optional `photo_uid` and `file_name`. The upload allows JPEG, PNG, or GIF content
+up to 8 MiB. It sanitizes the device ID and photo UID for the generated filename,
+writes to `REFERRAL_PHOTO_FOLDER_FULL_PATH` (default
+`/var/www/html/assets/referral_photos/`), and inserts `referral_photo` with the
+file path and public URL.
+
+When `referral_photo.photo_uid` exists, a retry with the same referral ID and
+nonempty photo UID returns the existing URL with `duplicate: true`. The endpoint
+also works before that column is deployed, inserting without it. A new upload
+returns `photo_url` and `file_name` in a one-element `ReaxiumResponse.object`
+array, with code `0` and message `SUCCESSFUL REQUEST`. Validation, file, and
+database failures return code `3` with the Cloud error message. Driver API uses
+its existing Bearer token.
+
+Set `REFERRAL_PHOTO_HOST_PATH` to a writable directory shared with the server
+serving `ASSETS_SERVER_FOLDER/referral_photos/`. Every Swarm node hosting an API
+replica needs access to that directory; a full stack update is needed to add the
+mount to an existing service.
+
+## Device user photo upload
+
+`POST /Users/uploadAPictureFromDevice` and
+`POST /school_bus_cloud/Users/uploadAPictureFromDevice` accept multipart form data
+with `user_id` and a file field named `user_photo`. The upload allows JPEG, PNG,
+or GIF content up to 1,000,000 bytes. It writes
+`<user_id>_profile_image.<detected extension>` in `USER_PICTURE_FOLDER_FULL_PATH`
+(default `/var/www/html/assets/reaxium_user_images/`), then stores
+`ASSETS_SERVER_FOLDER + /reaxium_user_images/ + filename` in `users.user_photo`.
+The success response has code `0`, message `User picture updated.`, and the URL
+in a one-element object array. It reports success even if the user ID matches no
+database row, as Cloud does. Missing `user_id` and file validation failures use
+code `2`; database errors use code `3`. The API uses its existing Bearer token.
+
+The asset directory must be writable by container UID 65532 and shared with
+the server serving `ASSETS_SERVER_FOLDER`. Set `USER_PICTURE_HOST_PATH` to that
+shared host directory for local Compose and Swarm. Every Swarm node hosting an
+API replica needs access to the same shared directory.
+Existing Swarm services need a full stack update to receive the new bind mount;
+an image-only service update does not change mounts.
+
+## RFID card availability
+
+`POST /RFID/lookupIfIsAvailableRFIDCard` and
+`POST /school_bus_cloud/RFID/lookupIfIsAvailableRFIDCard` accept
+`{"ReaxiumParameters":{"RFIDValidation":{"rfid_code":"CARD-123"}}}`.
+Any matching `user_access_data` row, regardless of access type or status,
+returns code `10`, message `Card id number already configured.`, and an empty
+object array. No match returns code `0`, message `Card number available`, and
+an empty object array. Validation errors use the same codes as
+`RFID/validateRFIDCard`; database errors return code `3`. Driver API requires
+its existing Bearer token.
+
+## RFID card reset
+
+`POST /RFID/resetAnRfidCardFromSystem` and
+`POST /school_bus_cloud/RFID/resetAnRfidCardFromSystem` accept
+`{"ReaxiumParameters":{"RFIDValidation":{"rfid_code":"CARD-123"}}}`.
+They set `rfid_code` to `NULL` on every matching `user_access_data` row, regardless
+of access type or status. No match is still a success. The success envelope has
+code `0`, an empty object array, and message `RFID Card successfully restored `
+(including its trailing space). The request validation and error codes match
+`RFID/validateRFIDCard`. Driver API requires its existing Bearer token.
+
+## RFID card validation
+
+`POST /RFID/validateRFIDCard` and
+`POST /school_bus_cloud/RFID/validateRFIDCard` accept
+`{"ReaxiumParameters":{"RFIDValidation":{"rfid_code":"CARD-123"}}}`.
+The lookup uses the first matching `user_access_data` row, without access-type
+or status filters. A matching user returns code `0`, message
+`Card already registered in system`, and the complete user with nested `business`
+in a one-element object array. A missing card returns code `404` and
+`This card is not configured for any user`; a missing user returns code `404`
+and `The user id of this card is not registered in our system, contact Reaxium Support`.
+Missing fields return code `2`, an invalid JSON header returns code `4`, and
+internal errors return code `3`. Driver API requires its existing Bearer token.
+
+## RFID card assignment
+
+`POST /RFID/saveRFIDInformation` and
+`POST /school_bus_cloud/RFID/saveRFIDInformation` accept a flat JSON body such as
+`{"rfidCardNumber":"CARD-123","user_id":7}`. Both fields must be present and
+non-null. Any existing `user_access_data` row with that card number rejects the
+request, including a row for the same user or an inactive row. A free card creates
+a new row with access type `3` and status `1`; the response contains that row in
+a one-element `ReaxiumResponse.object` array, code `0`, and message
+`SUCCESSFUL REQUEST`. Missing fields return code `2`. Cloud's duplicate-card
+exceptions have code `0` and return their exception message with an empty object
+array; this endpoint preserves that response. Driver API requires its Bearer
+token, as it does for other protected endpoints.
+
+## Biometric enrollment
+
+`POST /Biometric/biometricAccess` and
+`POST /school_bus_cloud/Biometric/biometricAccess` enroll a fingerprint using
+`{"ReaxiumParameters":{"user_id":1,"biometricHexaCode":"<base64 fingerprint feature>"}}`.
+An existing type 2 `user_access_data` record has its `biometric_code` replaced;
+otherwise one is created. The user’s `fingerprint` flag becomes `TRUE`.
+The success envelope has code `0`, message
+`Biometric information saved successfully`, and an empty `object` array.
+Missing fields return code `2`, an invalid JSON header returns code `4`, and
+database errors return code `3`. As with the other Driver API endpoints, access
+requires a Driver API Bearer token rather than the Cloud service’s Basic header.
+
 ## JWT authentication
 
 All protected device API endpoints now require `Authorization: Bearer <access_token>`;

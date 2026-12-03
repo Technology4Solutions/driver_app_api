@@ -16,6 +16,10 @@ services:
       DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-5}
       DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-10}
       REAXIUM_API_JWT_SECRET: ${REAXIUM_API_JWT_SECRET:?Set a random JWT signing secret of at least 32 bytes}
+      ASSETS_SERVER_FOLDER: ${ASSETS_SERVER_FOLDER:-}
+      USER_PICTURE_FOLDER_FULL_PATH: ${USER_PICTURE_FOLDER_FULL_PATH:-/var/www/html/assets/reaxium_user_images/}
+      REFERRAL_PHOTO_FOLDER_FULL_PATH: ${REFERRAL_PHOTO_FOLDER_FULL_PATH:-/var/www/html/assets/referral_photos/}
+      INSPECTION_PHOTO_FOLDER_FULL_PATH: ${INSPECTION_PHOTO_FOLDER_FULL_PATH:-/var/www/html/assets/inspection_photos/}
       ANNOUNCEMENTS_URL: ${ANNOUNCEMENTS_URL:-}
       ANNOUNCEMENTS_USERNAME: ${ANNOUNCEMENTS_USERNAME:-}
       ANNOUNCEMENTS_PASSWORD: ${ANNOUNCEMENTS_PASSWORD:-}
@@ -46,6 +50,10 @@ services:
       VISION_UDP_DESTINATION: ${VISION_UDP_DESTINATION:-}
       VISION_TIMEZONE: ${VISION_TIMEZONE:-America/New_York}
     stop_grace_period: 30s
+    volumes:
+      - ${USER_PICTURE_HOST_PATH:-./data/user-images}:/var/www/html/assets/reaxium_user_images
+      - ${REFERRAL_PHOTO_HOST_PATH:-./data/referral-photos}:/var/www/html/assets/referral_photos
+      - ${INSPECTION_PHOTO_HOST_PATH:-./data/inspection-photos}:/var/www/html/assets/inspection_photos
     depends_on:
       rabbitmq:
         condition: service_healthy
