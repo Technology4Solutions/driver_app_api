@@ -1616,3 +1616,202 @@ Run `cargo test -p device-api student_notice_flags`. The ignored MySQL test requ
 an empty dedicated `NOTICE_FLAGS_TEST_DATABASE_URL` schema and `--include-ignored`;
 it creates synthetic fixture data and verifies both modes, boundaries, ordering,
 isolation by business, raw dates, server time and read-only behavior.
+
+### User creation
+
+`POST /Users/createUser` and `/school_bus_cloud/Users/createUser` use existing
+Driver API Bearer/session authentication. The authenticated user stamps session_uid.
+Cloud's nested payload is retained: `ReaxiumParameters.Users.Users` holds the user;
+optional sibling collections include Students, Driver, Buses, RouteGroups,
+Relationship, PhoneNumbers and Address. Students require Routes and Stops arrays,
+even when empty. An example is in `run-and-install/json/create-user.example.json`.
+The Cloud builder has an empty required-field list; missing fields can fail later.
+
+Nonstudent/nondriver nonempty emails are checked globally, with code 99 on duplicates.
+Drivers and stakeholders selected under worker businesses are reassigned to the
+first owner business; missing business/owner gives `Selected school has no county`.
+The local user graph is saved transactionally. Blank document IDs use business-name
+initials, user-type prefixes and business_sequences. Existing IDs follow entity
+save semantics. Schema metadata filters SQL columns; identifiers never originate
+from request text, and values are bound. Metadata is read only, with no migrations.
+User, student, route and stop entities stamp session_uid. Optional relationships
+and student department associations follow the Cloud helper ordering. Empty route/
+stop arrays remove assignments. Document access type 4 is maintained for types
+1,2,3,4,5,7,8. Phone and new-address responses intentionally remain null even when
+records were saved, matching the PHP wrappers' missing return statements.
+
+Nonstudents with email can receive activation-token records; old token expiry and
+login-email changes are processed. The actual Cloud welcome-email send is commented
+out, so this endpoint sends no email. Type 8 performs the utility POST after local
+commit, using Cloud's host/prospect URL selection and Reaxium-domain/central-origin
+restriction. CENTRAL_REAXIUM_URL supplies the optional trusted origin. The utility
+response replaces the local user object. A remote failure can therefore return an
+error after local data has committed. Tablets' existing Cloud login/routing is not
+changed by registering this endpoint.
+
+Success: HTTP 200, code 0, `SUCCESSFUL REQUEST`, object [saved user/utility result].
+Duplicate email: code 99, `Email user already exists in the system, please use another`.
+Database errors in the graph map broadly to `The ID can't be repeated. The ID already exist`;
+other graph failures map to `Please define a StudentID`. Handler errors have code 3
+and object []; initial shared validation responses are retained. Authentication
+retains Driver API HTTP 401. No websocket/queue publication is introduced.
+
+Compatibility tests use synthetic MySQL fixtures, not a comparison against a live
+Cloud deployment. CakePHP-specific marshalling, virtual properties and nonthrowing
+ORM save(false) cases can differ from SQL persistence; validate production payloads
+and schema before switching callers. The type-8 test verifies committed local data
+on rejected remote URL without calling an external service.
+
+Run `cargo test -p device-api user_creation`. The ignored integration test requires
+a dedicated empty USER_CREATION_TEST_DATABASE_URL schema and --include-ignored.
+It creates fixture tables and covers student/driver graphs, contact persistence,
+business rewriting, email collision, document sequence rollback, duplicate IDs,
+activation tokens, and post-commit type-8 failure.
+
+### Guardian/stakeholder user creation
+
+`POST /Users/createStakeholderUser` and its `/school_bus_cloud` alias use existing
+Driver API Bearer/session authentication. The nested payload is
+ReaxiumParameters.Users.Users plus Relationship and optional contact collections.
+The standard envelope validation has an empty required-field list, matching Cloud.
+Global email uniqueness and driver/guardian worker-to-owner business rewriting
+reuse createUser's rules. No user_type_id=3 restriction is added.
+
+One outer transaction covers the base user graph, stakeholder profile, replacement
+cleanup and child links. The base graph disables welcome/activation processing;
+no activation token or email is created by this endpoint. With a supplied
+Users.stakeholder_id, all links referencing that ID are removed and profiles of
+the saved user are deleted, then a new profile is created. No ownership check is
+added to that cleanup. First relationship entry selects ID/document mode.
+Direct user_id mode does not check existence, student type, activity or business;
+each row copies contact_type/contact_role into stakeholder_type_id and
+stakeholder_rol_type_id. Empty/unrecognized lists fail with
+`The Contact cannot be registered since the Student ID(s) do not exist in the database.`
+
+Legacy document-mode failures are intentionally retained. For guardian type 3 the
+base helper reads missing user_id and returns null, producing an offset-on-null
+error in the wrapper. Other user types can reach the document lookup, which returns
+only user_id/document_id and then attempts to read missing contact_type/contact_role.
+No repair or stricter relationship validation is introduced. Failures roll back
+all local changes, including profile replacement and document sequences.
+
+Success is HTTP 200, code 0, SUCCESSFUL REQUEST, object [saved user with Relationship].
+Email collision is code 99 and retains the validated request in object, as in Cloud; other handler exceptions are code 3 and object [].
+Initial validation responses and existing Driver API HTTP 401 are preserved.
+No type-8 utility call, websocket/queue publication, or schema migration is added.
+The createUser compatibility limitations for Cake marshalling/save(false) and
+SQLx-specific database error text also apply here.
+
+Run `cargo test -p device-api stakeholder`. The ignored MySQL test needs an empty
+dedicated STAKEHOLDER_CREATION_TEST_DATABASE_URL schema and --include-ignored;
+it creates synthetic tables. It verifies guardian creation, child links, replacement,
+rollback, no activation tokens, email collision and the document-mode failure paths.
+
+### Password recovery email
+
+`POST /RecoveryPassword/sendEmailRecoverPass` and its `/school_bus_cloud` alias use
+existing Driver API Bearer/session authentication. Send
+`ReaxiumParameters.RecoveryPassword.email`. Shared validation messages use string
+code "1". No additional email-format, caller-business or account-owner check is added.
+The first active email match must have type 1,3,4,5,8 and an access_type_id=1 record;
+the access record's status/password are not checked. Expected business rejections
+retain Cloud's empty-string code and object [], with the original messages.
+
+The service generates a unique active 10-character alphanumeric token in
+security_tokens. If no tokens were created today (America/New_York calendar date),
+older active tokens globally are marked deleted. A new active token is inserted;
+previous current-day tokens are not revoked. No transaction wraps cleanup, insert
+and email. No password changes, websocket/queue events, or schema migration occur.
+Caught exceptions use numeric code 13 and object []; SQLx wording may differ from PHP.
+The Cake save(false) branch has no exact direct-SQL equivalent.
+
+Configure ANNOUNCEMENTS_URL (including trailing slash), ANNOUNCEMENTS_USERNAME,
+ANNOUNCEMENTS_PASSWORD, CLIENT_NAME and PASSWORD_GENERATION with the same values as
+Cloud. Local Compose passes these through; the Vault entrypoint allows these exact
+keys. A POST to ANNOUNCEMENTS_URL + api/email/send uses Basic auth, client-name,
+application-name=SchoolBus Legacy, User-Agent=ReaxiumAPI/1.0 and Cloud's nested
+EmailService envelope. Template is recovery_password_email, application ID 7, subject
+New Password For Reaxium. Params contain full name, login name, token, reset-page URL.
+Payloads/tokens/passwords are not logged. The reset token is not returned to callers.
+
+Cloud's success semantics are retained: HTTP 200, code 0, Successfully Sent Email,
+object [] after token creation, even if the email service returns an error or cannot
+be reached. Transport failure or missing transport configuration leaves the saved
+token in place; success does not prove email delivery. Existing Driver API auth
+retains HTTP 401, rather than copying Cloud's shared authentication implementation.
+
+Run `cargo test -p device-api password_recovery`. The ignored integration test needs
+an empty dedicated PASSWORD_RECOVERY_TEST_DATABASE_URL schema and --include-ignored.
+It creates synthetic fixtures and uses only a local mock mail service. It checks
+account rules, inactive access acceptance, token persistence/cleanup, repeated
+requests, email headers/body, failed delivery, and missing transport configuration.
+
+### Validate a user login on a device
+
+`POST /UserAccess/validateAccessInDevice` and its `/school_bus_cloud` alias use
+existing Driver API Bearer/session authentication for API access, independently of
+the login credentials being validated. This endpoint does not issue or refresh a
+session token, change attendance, or update device status/activity. App routing to
+Cloud is not changed by adding this route.
+
+Send ReaxiumParameters.UserAccess with access_type_id and device_serial. Type 1
+requires username/password and uses bcrypt password verification; type 3 requires
+card_code; type 4 requires document_id and loads only driver users. Type 2 retains
+Cloud's unimplemented biometric error. Unknown types return Invalid access type id.
+The initial shared validation response is preserved; credential-specific validation
+and lookup exceptions are code 3/object [], HTTP 200. Missing users/devices can yield
+Cloud's null-offset error rather than the unreachable intended messages.
+
+Credential queries select the first matching record without access-type or status
+filters. User/device active status is not checked. Allowed roles are 1,4,5,7,8,9,10,13.
+At least one device_business business must equal the user's business_id; no owner/
+worker expansion is applied. No businesses gives `Invalid Access, the device dont
+have any business configuration`; a mismatch gives `Invalid Access, there is no
+business relation between the device and the user`. Other roles give Insufficient
+Privileges. There are no DB writes, websocket or queue events, or schema changes.
+
+Success is code 0, SUCCESSFUL REQUEST, object [{user: ...}]. The full user includes
+status, user_type, business, phone_numbers and address (with _joinData), stakeholder
+helper results and credentials. Document mode omits phones, addresses and stakeholder
+helper results. The credentials record is returned as in Cloud, including its legacy
+fields; credential payloads are not logged. Driver API auth failures retain HTTP 401.
+Tests use bcrypt hashes; other PHP password-hash algorithms and exact Cake ORM
+serialization for production schema variants are not verified.
+
+Run `cargo test -p device-api device_login`. The ignored integration test requires
+an empty dedicated DEVICE_LOGIN_TEST_DATABASE_URL schema and --include-ignored.
+Synthetic fixtures cover password/RFID/document success, inactive records, nested
+contacts and join data, allowed roles, invalid credentials, mismatched businesses,
+missing device/user, and unsupported biometric access.
+
+### Device user search
+
+`POST /Users/allUsersWithFilterForDevice` and its `/school_bus_cloud` alias use
+existing Driver API Bearer/session authentication. Send ReaxiumParameters.Users
+with required filter and optional business_id, business_master_id, use_type_in_session
+(the spelling is intentional). Initial shared validation responses are retained.
+An empty filter is accepted; LIKE wildcards are not escaped. The search compares
+UPPER(CONCAT(first_name,' ',first_last_name)) and document_id by substring; null name
+components preserve SQL CONCAT null behavior. It does not search email/login/RFID.
+
+All results have Users.status_id=1. Supplied business_id loosely equal to 1 searches
+all businesses, ignoring master/session-type values. Otherwise use_type_in_session
+loosely equal to 1 filters only by business_master_id. Remaining requests filter
+by the supplied business and its direct worker businesses plus business_master_id.
+No recursive ownership, business-status filter, user-type filter, pagination,
+limit, or binding of the claimed scope/role to the caller is introduced.
+Missing master IDs retain Cloud's legacy equality-to-NULL behavior (no matches).
+Missing/empty business in normal scope retains the helper's invalid-SQL failure.
+
+Rows are ordered by first_name then first_last_name ascending. The full user record
+and nested user_type/business entities are returned. Missing associations are null.
+Success: HTTP 200, code 0, SUCCESSFUL REQUEST, object [users...]. No matches:
+HTTP 200, code 3, No Users found, object []. Other exceptions use code 3 and object [];
+SQLx-specific database error wording can differ. Existing Driver API authentication
+retains HTTP 401; Cloud session middleware is not copied. No writes, websocket,
+queue, token issuance, or schema migrations occur.
+
+Run `cargo test -p device-api device_user_search`. Its ignored MySQL test requires
+an empty dedicated DEVICE_USER_SEARCH_TEST_DATABASE_URL schema and --include-ignored.
+Synthetic fixtures verify scope branches, active filtering, ordering, direct-only
+ownership, missing/null associations, broad searches, SQL dates and empty results.

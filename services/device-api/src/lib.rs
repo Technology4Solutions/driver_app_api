@@ -7,20 +7,24 @@ pub mod database;
 pub mod device_access;
 pub mod device_attendance;
 pub mod device_configuration;
+pub mod device_login;
 pub mod device_route_associations;
 pub mod device_status;
 pub mod device_sync;
 pub mod device_traffic;
+pub mod device_user_search;
 pub mod guardian_contacts;
 mod json_body;
 pub mod limited_routes;
 pub mod offline_locations;
+pub mod password_recovery;
 pub mod route_information;
 pub mod student_assignments;
 pub mod student_notice_flags;
 pub mod telemetry;
 pub mod traffic_attendance;
 pub mod user_access;
+pub mod user_creation;
 
 use axum::{middleware, routing::get, Router};
 use telemetry::Metrics;
@@ -28,6 +32,46 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(metrics: Metrics) -> Router {
     Router::new()
+        .route(
+            "/Users/allUsersWithFilterForDevice",
+            axum::routing::post(device_user_search::search),
+        )
+        .route(
+            "/school_bus_cloud/Users/allUsersWithFilterForDevice",
+            axum::routing::post(device_user_search::search),
+        )
+        .route(
+            "/UserAccess/validateAccessInDevice",
+            axum::routing::post(device_login::validate),
+        )
+        .route(
+            "/school_bus_cloud/UserAccess/validateAccessInDevice",
+            axum::routing::post(device_login::validate),
+        )
+        .route(
+            "/RecoveryPassword/sendEmailRecoverPass",
+            axum::routing::post(password_recovery::send),
+        )
+        .route(
+            "/school_bus_cloud/RecoveryPassword/sendEmailRecoverPass",
+            axum::routing::post(password_recovery::send),
+        )
+        .route(
+            "/Users/createStakeholderUser",
+            axum::routing::post(user_creation::create_stakeholder),
+        )
+        .route(
+            "/school_bus_cloud/Users/createStakeholderUser",
+            axum::routing::post(user_creation::create_stakeholder),
+        )
+        .route(
+            "/Users/createUser",
+            axum::routing::post(user_creation::create),
+        )
+        .route(
+            "/school_bus_cloud/Users/createUser",
+            axum::routing::post(user_creation::create),
+        )
         .route(
             "/StudentNoticeFlag/syncForDevice",
             axum::routing::post(student_notice_flags::sync),
