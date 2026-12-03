@@ -1,4 +1,7 @@
 /target/
+/data/user-images/
+/data/referral-photos/
+/data/inspection-photos/
 __pycache__/
 /monitoring/slack.local.env
 /monitoring/prometheus.generated.yml

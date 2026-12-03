@@ -48,7 +48,7 @@ pub(crate) fn validate_named_fields<'a>(
     }
     Ok(request)
 }
-fn unsafe_field(value: &Value, field: &str) -> Option<String> {
+pub(crate) fn unsafe_field(value: &Value, field: &str) -> Option<String> {
     match value {
         Value::Object(map) => map.iter().find_map(|(key, value)| unsafe_field(value, key)),
         Value::Array(values) => values

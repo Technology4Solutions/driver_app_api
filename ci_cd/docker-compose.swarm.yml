@@ -12,10 +12,24 @@ services:
     environment:
       <<: *vault
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ASSETS_SERVER_FOLDER: ${ASSETS_SERVER_FOLDER:-}
+      USER_PICTURE_FOLDER_FULL_PATH: /var/www/html/assets/reaxium_user_images/
+      REFERRAL_PHOTO_FOLDER_FULL_PATH: /var/www/html/assets/referral_photos/
+      INSPECTION_PHOTO_FOLDER_FULL_PATH: /var/www/html/assets/inspection_photos/
     secrets: [VAULT_TOKEN]
     ports: ['8080:8080']
     networks: [my_reaxium_api_network]
     stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${USER_PICTURE_HOST_PATH:?Set a shared, writable photo directory on every API node}
+        target: /var/www/html/assets/reaxium_user_images
+      - type: bind
+        source: ${REFERRAL_PHOTO_HOST_PATH:?Set a shared, writable referral photo directory on every API node}
+        target: /var/www/html/assets/referral_photos
+      - type: bind
+        source: ${INSPECTION_PHOTO_HOST_PATH:?Set a shared, writable inspection photo directory on every API node}
+        target: /var/www/html/assets/inspection_photos
     deploy:
       replicas: ${API_REPLICAS:-2}
       resources:
