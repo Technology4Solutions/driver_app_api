@@ -7,10 +7,29 @@ Create two Jenkins **Pipeline from SCM** jobs, matching the driver API layout:
 | `build_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileBuild` |
 | `deploy_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileDeploy` |
 
-Both use the branch configured in the Jenkins job's Git SCM settings (for example
-`*/develop`). The build job pushes its version commit back to that selected branch;
-configure a branch rather than a detached tag. Use an HTTPS Git repository URL
-for the build job so its version push can authenticate with the existing GitHub token. It updates only the dispatcher's
+All four build/deploy jobs (driver API and dispatcher) have a **BRANCH** string
+parameter, defaulting to `develop`. Enter a plain branch name such as
+`YA-DRIVER-WS-DISPACHER` or `feature/example`, without the `*/` SCM prefix.
+Build jobs publish their VERSION commit back to that selected branch; deploy jobs
+check out that branch before archiving files and resolving IMAGE_VERSION=LATEST.
+
+There are two separate branch choices:
+
+1. **Job configuration → Pipeline → SCM → Branch Specifier** chooses where Jenkins
+   loads the Jenkinsfile. This happens before the pipeline and its parameters run.
+   That branch must already contain the Script Path file.
+2. **Build with Parameters → BRANCH** selects the application/configuration source
+   after Jenkins has loaded the pipeline. It does not repair a missing Jenkinsfile
+   in the SCM branch selected by the job configuration.
+
+Until these files are merged into develop, configure the jobs to load their
+Jenkinsfiles from `*/YA-DRIVER-WS-DISPACHER` and push the updated files there.
+For dispatcher builds/deployments, also set BRANCH to `YA-DRIVER-WS-DISPACHER`
+because develop does not yet contain the dispatcher project. After merging,
+`*/develop` and the default BRANCH=develop can be used normally.
+
+Use an HTTPS Git repository URL for build jobs so version pushes can authenticate
+with the existing GitHub token. The dispatcher build updates only its own
 `VERSION`, never the driver API's root `VERSION`.
 
 The dispatcher is an independent Cargo workspace inside that repository. After
@@ -59,7 +78,7 @@ administrators can inspect container environment settings.
 
 ## Build job
 
-`build_driver_ws_dispacher` has one parameter: **BUILD_SIZE**, with `PATCH`,
+`build_driver_ws_dispacher` has **BRANCH** (default `develop`) and **BUILD_SIZE**, with `PATCH`,
 `MINOR`, or `MAJOR`. The dispatcher starts at `VERSION=0.1.0`; a PATCH build
 publishes `reaxiumapps/driver-ws-dispacher:0.1.1`, writes `0.1.1` to the dispatcher
 VERSION file, commits it, and pushes it back to the configured source branch.
@@ -80,6 +99,7 @@ settings needed for legacy PHP compatibility:
 
 | Parameter | Purpose |
 | --- | --- |
+| `BRANCH` | Source/configuration branch; defaults to `develop` |
 | `CLIENT` | Client identifier, e.g. `MARTIN_COUNTY` |
 | `ENVIRONMENT` | `DEV` or `PROD` |
 | `DEPLOYMENT_TYPE` | `FULL_STACK`, `APPLICATION_ONLY`, or `CLEAN_DEPLOYMENT` |
@@ -198,6 +218,8 @@ Deployment tests mock Docker and cover shared-network-namespace selection, host
 mode, pull failures, first-deploy failure handling, and image/config rollback.
 They do not deploy or stop actual services.
 
-The offline Groovy harness mocks Jenkins plugins and checks separate build and deploy jobs, branch/version isolation, DEV/PROD promotion,
+The offline Groovy harness mocks Jenkins plugins and checks all four jobs
+when the parent API repository is present, including branch selection and
+version-push targets, separate builds/deployments, DEV/PROD promotion,
 input validation and secret cleanup. It
 does not replace a first validation run on the actual Jenkins controller.

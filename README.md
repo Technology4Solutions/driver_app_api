@@ -492,10 +492,10 @@ run-and-install scripts retain their original behavior.
 
 Configure two Jenkins jobs with these script paths:
 
-- `ci_cd/JenkinsfileBuild`: BUILD_SIZE = PATCH / MINOR / MAJOR. Clones develop,
+- `ci_cd/JenkinsfileBuild`: BRANCH (default develop), BUILD_SIZE = PATCH / MINOR / MAJOR. Clones the selected branch,
   tests Rust, builds and pushes the API and RabbitMQ images for linux/amd64, then
   commits the incremented root VERSION to develop. VERSION starts at 0.1.0.
-- `ci_cd/JenkinsfileDeploy`: CLIENT, ENVIRONMENT = DEV / PROD,
+- `ci_cd/JenkinsfileDeploy`: BRANCH (default develop), CLIENT, ENVIRONMENT = DEV / PROD,
   DEPLOYMENT_TYPE = FULL_STACK / APPLICATION_ONLY / CLEAN_DEPLOYMENT,
   IMAGE_VERSION = LATEST or a published tag, and FORCE_DEPLOYMENT. LATEST resolves
   to the VERSION in the develop checkout; an explicit tag supports rollback.
@@ -2009,3 +2009,19 @@ Its Jenkins jobs use `driver-ws-dispacher/ci_cd/JenkinsfileBuild` and
 `driver-ws-dispacher/ci_cd/JenkinsfileDeploy`; see
 [deployment setup](driver-ws-dispacher/ci_cd/README.md). It has its own Cargo workspace,
 Docker build and runtime configuration. The API image excludes this directory.
+
+### Jenkins source branch selection
+
+Both API jobs and both dispatcher jobs now expose `BRANCH` (default `develop`).
+Build jobs commit/push their own VERSION update to that source branch; deployment
+jobs use it for source/configuration and the LATEST version lookup. Enter a plain
+branch name, such as `YA-DRIVER-WS-DISPACHER` or `feature/example`.
+
+The Jenkins job's SCM **Branch Specifier** separately selects the Jenkinsfile
+before the pipeline can run. An "Unable to find ... JenkinsfileBuild from git"
+error is fixed by choosing a branch that contains that file, not by adding a
+runtime parameter alone. The dispatcher Jenkinsfiles are currently on
+`YA-DRIVER-WS-DISPACHER`; use `*/YA-DRIVER-WS-DISPACHER` in the SCM field until
+merged into develop, and use that plain branch name as the dispatcher BRANCH
+parameter. Push the modified Jenkinsfiles before expecting the new parameter to
+appear. See the dispatcher [job setup](driver-ws-dispacher/ci_cd/README.md).

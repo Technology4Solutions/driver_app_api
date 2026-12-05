@@ -1,6 +1,7 @@
 // Deployment job only. Images are published by JenkinsfileBuild.
 node {
     properties([disableConcurrentBuilds(), parameters([
+        string(name: 'BRANCH', defaultValue: 'develop', description: 'Source branch, e.g. develop or feature/example'),
         string(name: 'CLIENT', defaultValue: '', description: 'Client identifier, e.g. MARTIN_COUNTY'),
         choice(name: 'ENVIRONMENT', choices: ['DEV', 'PROD'], description: 'Target environment'),
         choice(name: 'DEPLOYMENT_TYPE', choices: ['FULL_STACK', 'APPLICATION_ONLY', 'CLEAN_DEPLOYMENT'], description: 'Deployment scope (Rust dispatcher only)'),
@@ -10,6 +11,9 @@ node {
         string(name: 'CLOUD_SERVICE', defaultValue: '', description: 'Existing Cloud Swarm service name'),
         string(name: 'CLOUD_CONTAINER', defaultValue: '', description: 'Alternatively, the existing Cloud Docker container name')
     ])])
+    def sourceBranch = params.BRANCH?.trim() ?: 'develop'
+    if (!(sourceBranch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/) || sourceBranch.contains('..')) error('Invalid BRANCH: enter a branch name such as develop or feature/example')
+    withEnv(["SOURCE_BRANCH=${sourceBranch}"]) { sh 'git check-ref-format --branch "$SOURCE_BRANCH"' }
     timeout(time: 45, unit: 'MINUTES') {
         def client = params.CLIENT?.trim()
         def target = params.ENVIRONMENT ?: 'DEV'
@@ -29,7 +33,7 @@ node {
         }
         def projectDir
         stage('Checkout') {
-            checkout scm
+            checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
             projectDir = fileExists('driver-ws-dispacher/Cargo.toml') ? 'driver-ws-dispacher' : '.'
             if (!fileExists("${projectDir}/ci_cd/build.sh") || !fileExists("${projectDir}/ci_cd/runtime_config.py") || !fileExists("${projectDir}/src/legacy_zmq.rs")) error('Dispatcher project not found in this checkout')
             if (tag == 'LATEST') tag = readFile("${projectDir}/VERSION").trim()

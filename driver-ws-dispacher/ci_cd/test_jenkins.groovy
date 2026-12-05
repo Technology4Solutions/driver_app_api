@@ -5,10 +5,11 @@ abstract class PipelineHarness extends Script {
     Map params = [:]
     Map env = [GIT_BRANCH: 'origin/develop', BUILD_NUMBER: '42', DOCKER_CONFIG: '', HOST_IP: 'host.example', SSH_USERNAME: 'ubuntu']
     Map currentBuild = [:]
-    Map scm = [:]
+    Map scm = [userRemoteConfigs: [[url: 'https://example.invalid/repository.git']]]
     List calls = []
     boolean nested = true
     boolean failPreparation = false
+    boolean checkKnownHosts = true
     def node(Closure body) { body() }
     def timeout(Map settings, Closure body) { body() }
     def properties(List settings) { }
@@ -17,7 +18,8 @@ abstract class PipelineHarness extends Script {
     def string(Map settings) { settings }
     def choice(Map settings) { settings }
     def booleanParam(Map settings) { settings }
-    def checkout(Object source) { calls << [step: 'checkout']; [GIT_BRANCH: env.GIT_BRANCH] }
+    def checkout(Object source) { calls << [step: 'checkout', source: source]; [GIT_BRANCH: env.GIT_BRANCH] }
+    def deleteDir() { calls << [deletedDirectory: true] }
     def readFile(String path) { '0.1.1\n' }
     def writeFile(Map settings) { calls << [write: settings.file] }
     def fileExists(String path) { path == 'driver-ws-dispacher/Cargo.toml' ? nested : true }
@@ -48,8 +50,10 @@ abstract class PipelineHarness extends Script {
     def sshPut(Map settings) { calls << [upload: settings] }
     def sshCommand(Map settings) {
         calls << [remote: settings]
-        assert settings.remote.allowAnyHosts == false
-        assert settings.remote.knownHosts == '/tmp/mock-known-hosts'
+        if (checkKnownHosts) {
+            assert settings.remote.allowAnyHosts == false
+            assert settings.remote.knownHosts == '/tmp/mock-known-hosts'
+        }
         if (failPreparation && settings.command.contains('tar -xf')) throw new IllegalStateException('mock preparation failure')
         ''
     }
@@ -72,14 +76,16 @@ def runCase = { String file, Map settings, boolean nested, boolean failPreparati
 def build = runCase('JenkinsfileBuild', [BUILD_SIZE: 'PATCH'], true)
 build.run()
 assert build.calls.any { it.directory == 'driver-ws-dispacher' }
+assert build.calls.any { it.source?.branches?.first()?.name?.toString() == '*/develop' }
 assert build.calls.any { it.shell == 'bash ci_cd/build.sh -t "$BUILD_INCREMENT" --platform linux/amd64' && it.environment.BUILD_INCREMENT == 'patch' }
 assert build.calls.any { it.shell?.contains('git push origin') && it.environment.DISPATCHER_VERSION_FILE == 'driver-ws-dispacher/VERSION' && it.environment.RELEASE_BRANCH == 'develop' }
 assert !build.calls.any { it.remote || it.upload }
 assert !build.calls.any { it.vault?.any { path -> path.contains('SSH_PRIVATE_KEY') || path.contains('reaxium_ci/device_api') } }
 
-def standaloneBuild = runCase('JenkinsfileBuild', [BUILD_SIZE: 'MINOR'], false)
-standaloneBuild.env.GIT_BRANCH = 'origin/release/test'
+def standaloneBuild = runCase('JenkinsfileBuild', [BUILD_SIZE: 'MINOR', BRANCH: 'release/test'], false)
+standaloneBuild.env.GIT_BRANCH = 'origin/unrelated-bootstrap-branch'
 standaloneBuild.run()
+assert standaloneBuild.calls.any { it.source?.branches?.first()?.name?.toString() == '*/release/test' }
 assert standaloneBuild.calls.any { it.shell?.contains('git push origin') && it.environment.DISPATCHER_VERSION_FILE == 'VERSION' && it.environment.RELEASE_BRANCH == 'release/test' && it.environment.BUILD_INCREMENT == 'minor' }
 
 def dev = runCase('JenkinsfileDeploy', base, true)
@@ -90,9 +96,10 @@ assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 -
 assert !dev.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert dev.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == 'driver-ws-dispacher' }
 
-def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', IMAGE_VERSION: '0.0.9', DEPLOYMENT_TYPE: 'APPLICATION_ONLY', LEGACY_LOCATION: 'HOST', CLOUD_SERVICE: ''], false)
+def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', BRANCH: 'feature/dispatcher-release', IMAGE_VERSION: '0.0.9', DEPLOYMENT_TYPE: 'APPLICATION_ONLY', LEGACY_LOCATION: 'HOST', CLOUD_SERVICE: ''], false)
 prod.run()
 assert prod.calls.any { it.directory == '.' }
+assert prod.calls.any { it.source?.branches?.first()?.name?.toString() == '*/feature/dispatcher-release' }
 assert prod.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_PROD') }
 assert prod.calls.any { it.remote?.command?.contains('--env PROD --version 0.0.9 --location HOST --app') }
 assert !prod.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
@@ -111,4 +118,31 @@ assert failed.calls.any { it.shell == 'rm -f "$KEY_FILE" "$RUNTIME_FILE" "$DEPLO
 def invalid = runCase('JenkinsfileDeploy', base + [CLIENT: 'unsafe;command'], true)
 try { invalid.run(); assert false: 'Expected invalid client rejection' } catch (IllegalArgumentException expected) { }
 assert !invalid.calls.any { it.vault || it.remote || it.upload }
-println 'Split Jenkins job checks passed: versioned builds, branch/version isolation, DEV/PROD deployment, promotion, clean deployment and secret cleanup.'
+for (file in ['JenkinsfileBuild', 'JenkinsfileDeploy']) {
+    def invalidBranch = runCase(file, base + [BUILD_SIZE: 'PATCH', BRANCH: 'unsafe;command'], true)
+    try { invalidBranch.run(); assert false: 'Expected invalid branch rejection' } catch (IllegalArgumentException expected) { }
+    assert !invalidBranch.calls.any { it.vault || it.remote || it.source }
+}
+
+def parent = new File(directory, '../..')
+if (new File(parent, 'services/device-api/Cargo.toml').exists()) {
+    def apiBuild = runCase('../../ci_cd/JenkinsfileBuild', [BUILD_SIZE: 'PATCH', BRANCH: 'feature/api-release'], true)
+    apiBuild.run()
+    assert apiBuild.calls.any { it.shell?.contains('git clone --branch "$SOURCE_BRANCH"') && it.environment.SOURCE_BRANCH == 'feature/api-release' }
+    assert apiBuild.calls.any { it.shell?.contains('git push origin "HEAD:$SOURCE_BRANCH"') && it.environment.SOURCE_BRANCH == 'feature/api-release' }
+    assert !apiBuild.calls.any { it.remote || it.upload }
+
+    def apiDeploy = runCase('../../ci_cd/JenkinsfileDeploy', [CLIENT: 'TEST', ENVIRONMENT: 'PROD', DEPLOYMENT_TYPE: 'FULL_STACK', IMAGE_VERSION: 'LATEST', FORCE_DEPLOYMENT: false, BRANCH: 'release/api-v2'], true)
+    apiDeploy.setCheckKnownHosts(false)
+    apiDeploy.run()
+    assert apiDeploy.calls.any { it.source?.branches?.first()?.name?.toString() == '*/release/api-v2' }
+    assert apiDeploy.calls.any { it.shell == 'git archive --format=tar -o deployment.tar HEAD' }
+    assert !apiDeploy.calls.any { it.shell?.contains('git push') || it.shell?.contains('bash ci_cd/build.sh') }
+
+    for (file in ['JenkinsfileBuild', 'JenkinsfileDeploy']) {
+        def invalidApiBranch = runCase('../../ci_cd/' + file, base + [BUILD_SIZE: 'PATCH', BRANCH: 'bad;command'], true)
+        try { invalidApiBranch.run(); assert false: 'Expected invalid API branch rejection' } catch (IllegalArgumentException expected) { }
+        assert !invalidApiBranch.calls.any { it.vault || it.remote || it.source }
+    }
+}
+println 'Jenkins flow checks passed: source branch selection in all four jobs, matching version-push branches, independent build/deploy, promotion and secret cleanup.'

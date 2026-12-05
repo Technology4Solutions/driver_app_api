@@ -1,21 +1,22 @@
 // Build job only: same BUILD_SIZE / VERSION workflow as driver_app_api.
 node {
     properties([disableConcurrentBuilds(), parameters([
+        string(name: 'BRANCH', defaultValue: 'develop', description: 'Source branch, e.g. develop or feature/example'),
         choice(name: 'BUILD_SIZE', choices: ['PATCH', 'MINOR', 'MAJOR'], description: 'Semantic version increment')
     ])])
+    def sourceBranch = params.BRANCH?.trim() ?: 'develop'
+    if (!(sourceBranch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/) || sourceBranch.contains('..')) error('Invalid BRANCH: enter a branch name such as develop or feature/example')
+    withEnv(["SOURCE_BRANCH=${sourceBranch}"]) { sh 'git check-ref-format --branch "$SOURCE_BRANCH"' }
     timeout(time: 45, unit: 'MINUTES') {
         def bump = (params.BUILD_SIZE ?: 'PATCH').toLowerCase()
         if (!(bump in ['patch', 'minor', 'major'])) error('Invalid BUILD_SIZE')
         def projectDir
         def releaseBranch
         stage('Repository Setup') {
-            def revision = checkout scm
+            checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
             projectDir = fileExists('driver-ws-dispacher/Cargo.toml') ? 'driver-ws-dispacher' : '.'
             if (!fileExists("${projectDir}/VERSION") || !fileExists("${projectDir}/src/legacy_zmq.rs")) error('Dispatcher project not found')
-            releaseBranch = env.BRANCH_NAME ?: revision.GIT_BRANCH ?: env.GIT_BRANCH
-            if (!releaseBranch) releaseBranch = sh(script: 'git symbolic-ref --quiet --short HEAD', returnStdout: true).trim()
-            releaseBranch = releaseBranch.replaceFirst(/^origin\//, '')
-            withEnv(["RELEASE_BRANCH=${releaseBranch}"]) { sh 'git check-ref-format --branch "$RELEASE_BRANCH"' }
+            releaseBranch = sourceBranch
         }
         def temporary = pwd(tmp: true)
         withVault(configuration: [vaultUrl: 'http://vault:8200', vaultCredentialId: 'vault-token', timeout: 60], vaultSecrets: [
