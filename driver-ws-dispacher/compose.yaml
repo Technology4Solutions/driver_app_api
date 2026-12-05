@@ -1,0 +1,13 @@
+services:
+  driver-ws-dispacher:
+    build: .
+    env_file: .env
+    # Local Linux setup: share the host's loopback database connection.
+    network_mode: host
+    environment:
+      # Explicit loopback binding keeps both listeners private in host mode.
+      HTTP_BIND: 127.0.0.1:${DISPATCHER_HTTP_PORT:-8082}
+      WS_BIND: 127.0.0.1:${DISPATCHER_WS_PORT:-8585}
+      ZMQ_BIND: tcp://127.0.0.1:${DISPATCHER_ZMQ_PORT:-5555}
+    restart: unless-stopped
+    stop_grace_period: 15s

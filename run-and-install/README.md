@@ -18,6 +18,36 @@ Bash, curl, and Python 3. Rust is provided by Docker.
 `build.sh` checks the tools and creates `.env` from `.env.example` only if missing.
 It preserves existing settings, builds the API image, and downloads Prometheus and Grafana images.
 It does not install system packages or create a database.
+The release Docker build uses the image's installed Rust 1.90 compiler without
+installing development-only rustfmt/Clippy components. Cargo uses HTTP/1.1 for
+dependency downloads and defaults to two compilation jobs. On a low-memory host,
+build with one job:
+
+```bash
+docker compose --progress plain build --build-arg CARGO_BUILD_JOBS=1 api
+```
+
+If the build fails, the final Docker exit-code summary is not the root error.
+Use `--progress plain` and check the preceding Cargo or registry error. DNS
+resolution failures and dependency download timeouts require working network
+access to Docker Hub and crates.io; rebuilding cannot fix a broken DNS resolver.
+If Cargo downloads keep timing out and `test-code.sh` has already populated the
+`device-api-test-registry` Docker volume, build with that dependency cache:
+
+```bash
+./run-and-install/build-cached.sh
+```
+
+This helper compiles current source with the existing lockfile and cached Linux
+dependencies in offline mode, using one compilation job by default. It generates
+a temporary Dockerfile from the real one, preserving its runtime stages. It tags
+the same local API image as Compose, removes its temporary cache copy, and does
+not restart containers. Override the cache volume with `CARGO_REGISTRY_VOLUME`
+and the job count with `CARGO_BUILD_JOBS`. Missing cached dependencies fail with
+an explicit offline Cargo error; no dependency version is changed. Docker image
+resolution or uncached OS packages can still require network access.
+The standard local Compose build also uses host networking for its RUN steps.
+
 `run.sh` starts/recreates the API, RabbitMQ, Redis, Prometheus and Grafana without rebuilding.
 Run `build.sh` again after code changes. It waits for the containers to run;
 use `test-api.sh` to verify HTTP readiness. Press Ctrl+C to stop following logs.

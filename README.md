@@ -42,12 +42,10 @@ docker compose --profile monitoring up --build -d
 
 The API listens on localhost:8080. The separate admin listener on localhost:9090 exposes `/health/live` and `/metrics`. With monitoring enabled, Prometheus is at localhost:9091 and Grafana at localhost:3000 (initial local login admin/admin). Grafana includes a provisioned dashboard.
 
-Local monitoring uses Linux host networking, matching the API, so Prometheus can
-reach the private admin listener. Keep the default admin port 9090 or update
-`monitoring/prometheus.yml` to match. Open Grafana's **Dashboards → Device API**.
-CPU and memory panels require rebuilding the API image with the process collector.
-To start only monitoring for an already running native API, use
-`docker compose --profile monitoring up -d --no-deps prometheus grafana`.
+Local Compose uses Linux host networking for the API and monitoring. Prometheus
+scrapes `127.0.0.1:9090`, and Grafana connects to `127.0.0.1:9091`.
+Open Grafana's **Dashboards → Device API**. CPU and memory panels require rebuilding
+the API image with the process collector.
 Generate traffic with `curl http://127.0.0.1:8080/` and allow at least two 15-second
 scrapes for rates. Check http://localhost:9091/targets if panels are empty.
 
@@ -55,7 +53,15 @@ Configuration is loaded automatically from `.env`; existing process environment 
 
 Database parameters: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_MAX_CONNECTIONS`, and `DB_CONNECT_TIMEOUT_SECONDS`. All are required for native execution. The API verifies the connection before opening HTTP listeners and closes the pool on graceful shutdown. `API_BIND`, `ADMIN_BIND`, and `LOG_LEVEL` configure listeners and logging. Set `LOG_LEVEL=INFO` (default) to emit INFO and ERROR logs, or `LOG_LEVEL=DEBUG` to emit INFO, DEBUG, and ERROR logs. Other values are rejected at startup. Restart the service after changing this setting.
 
-Both native execution and Docker Compose connect to the existing remote MySQL server using the settings in `.env`. No database container is created. The database and user must already exist, and the server must be reachable from the API. The current Compose API uses Linux host networking and binds its HTTP listeners to localhost by default.
+Both native execution and Docker Compose connect to the existing remote MySQL server using the settings in `.env`. No database container is created. The database and user must already exist, and the server must be reachable from the API. The local Compose API uses Linux host networking, matching the dispatcher.
+Database loopback addresses reach the host's MySQL server. The API and admin
+listeners default to `127.0.0.1:8080` and `127.0.0.1:9090` respectively.
+The standalone dispatcher listens on `127.0.0.1:8082` for HTTP and
+`127.0.0.1:8585` for WebSocket. Configure its matching service credentials in
+`DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`, and set
+`DEVICES_API_EXPORT_DEVICE_STATUS_URL=http://127.0.0.1:8082/WebSocketPusher/dispatch`.
+Restart the API after changing these settings.
+
 
 ## Test
 
@@ -126,7 +132,9 @@ Status broadcasts now use HTTP `WebSocketPusher/dispatch`, with the envelope
 device serial as `gps_serial`, passenger ID lists, and `last_associated_traffic=3`.
 The route stop join uses Java's `routes_stops_relationship` table. Dispatcher requests use
 HTTP Basic authentication with `DISPATCHER_USERNAME` and `DISPATCHER_PASSWORD`
-for a valid Cloud account. Set these credentials in environment/Vault configuration.
+matching the target dispatcher. The standalone `driver-ws-dispacher` uses its
+configured service credentials; the legacy Cloud endpoint uses a valid Cloud
+account. Set these credentials in environment/Vault configuration.
 
 ```dotenv
 APP_ENV=local
@@ -151,8 +159,10 @@ at startup. HTTP connection/request timeouts are 3 seconds. The former
 `DASHBOARD_BROADCAST_ENABLED` setting is no longer read.
 
 Compose includes persistent RabbitMQ and Redis services on loopback ports 5674/15674 and 6381,
-separate from the Java local stack's ports. The API uses host networking to reach these services
-and the existing database tunnel. To run against a shared broker/cache, override the URLs;
+separate from the Java local stack's ports. The host-networked API reaches them at
+`127.0.0.1:5674` and `127.0.0.1:6381`. Start the dispatcher with its own
+`build-run/run.sh`; it uses the same host network. For shared broker/cache services,
+override the URLs;
 using Java's queue means Java and Rust become competing consumers, so each message is handled
 by only one of them. Use a distinct queue/exchange for isolated testing.
 
@@ -1991,3 +2001,10 @@ storage shared with the assets server. App-only image updates preserve existing
 mounts; select FULL_STACK in Jenkins when first applying these asset mounts.
 No additional Jenkins step or runtime Vault key is needed for the default paths:
 Jenkins already invokes deploy.sh, which exports them in its own shell.
+
+## Standalone WebSocket dispatcher
+
+The independent Rust dispatcher lives in [driver-ws-dispacher/](driver-ws-dispacher/README.md).
+Its dev/prod Jenkins pipeline is `driver-ws-dispacher/ci_cd/Jenkinsfile`; see
+[deployment setup](driver-ws-dispacher/ci_cd/README.md). It has its own Cargo workspace,
+Docker build and runtime configuration. The API image excludes this directory.

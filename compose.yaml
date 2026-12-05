@@ -1,8 +1,11 @@
 name: device-api
 services:
   api:
-    build: .
-    # Linux: share the host network to reach the local SSH tunnel.
+    build:
+      context: .
+      # Use host connectivity for Cargo downloads in the local Linux build.
+      network: host
+    # Local Linux setup shares the database and dispatcher loopback listeners.
     network_mode: host
     environment:
       API_BIND: ${API_BIND:-127.0.0.1:8080}
@@ -30,7 +33,7 @@ services:
       BROADCAST_ENABLED: ${BROADCAST_ENABLED:-true}
       DEVICE_STATUS_BROADCAST_TIMEOUT_SECONDS: ${DEVICE_STATUS_BROADCAST_TIMEOUT_SECONDS:-5}
       APP_ENV: ${APP_ENV:-local}
-      DEVICES_API_EXPORT_DEVICE_STATUS_URL: ${DEVICES_API_EXPORT_DEVICE_STATUS_URL:-}
+      DEVICES_API_EXPORT_DEVICE_STATUS_URL: ${DEVICES_API_EXPORT_DEVICE_STATUS_URL:-http://127.0.0.1:8082/WebSocketPusher/dispatch}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@127.0.0.1:5674/%2f}
       REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:6381/}
       TRAFFIC_ATTENDANCE_QUEUE: ${TRAFFIC_ATTENDANCE_QUEUE:-trafficAttendanceAPIQueue}

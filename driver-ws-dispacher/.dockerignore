@@ -1,0 +1,8 @@
+target
+.env
+.git
+.env.*
+.deployment
+**/__pycache__
+*.pem
+*.tar
