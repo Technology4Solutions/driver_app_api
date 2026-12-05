@@ -1,18 +1,23 @@
 # Jenkins build and deployment
 
-Create a Jenkins **Pipeline from SCM** job using the `driver_app_api` repository
-and this script path:
+Create two Jenkins **Pipeline from SCM** jobs, matching the driver API layout:
 
-```text
-driver-ws-dispacher/ci_cd/Jenkinsfile
-```
+| Job name | Script path in the driver_app_api repository |
+| --- | --- |
+| `build_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileBuild` |
+| `deploy_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileDeploy` |
 
-The dispatcher is an independent Cargo workspace inside that repository. The
-parent API Docker context excludes it. After moving it to its own repository,
-change the job's repository and script path to `ci_cd/Jenkinsfile`; the pipeline
-automatically detects both layouts. It checks out the branch configured on the
-Jenkins job and archives only the dispatcher's committed files for deployment.
-Commit and push the new files before running the job.
+Both use the branch configured in the Jenkins job's Git SCM settings (for example
+`*/develop`). The build job pushes its version commit back to that selected branch;
+configure a branch rather than a detached tag. Use an HTTPS Git repository URL
+for the build job so its version push can authenticate with the existing GitHub token. It updates only the dispatcher's
+`VERSION`, never the driver API's root `VERSION`.
+
+The dispatcher is an independent Cargo workspace inside that repository. After
+moving it to its own repository, use script paths `ci_cd/JenkinsfileBuild` and
+`ci_cd/JenkinsfileDeploy`; both detect the standalone layout automatically. Commit
+and push the new files before creating the jobs. The combined Jenkinsfile has
+been removed.
 
 ## Jenkins prerequisites
 
@@ -23,6 +28,7 @@ HashiCorp Vault, SSH Pipeline Steps and Credentials Binding plugins. Configure:
 | --- | --- |
 | Jenkins credential `vault-token` | Existing Vault authentication used by the other jobs |
 | Jenkins Secret file `reaxium-known-hosts` | Verified SSH host keys for deployment hosts |
+| Vault `kv/jenkins/GITHUB_TOKEN` | `token` with permission to push the build job's dispatcher VERSION commit |
 | Vault `kv/jenkins/HUB_DOCKER` | `username`, `password` for pushing/pulling `reaxiumapps/driver-ws-dispacher` |
 | Vault `kv/jenkins/DEV_SSH_PRIVATE_KEY` | `username`, `private_key` |
 | Vault `kv/jenkins/PROD_SSH_PRIVATE_KEY` | `username`, `private_key` |
@@ -31,8 +37,8 @@ HashiCorp Vault, SSH Pipeline Steps and Credentials Binding plugins. Configure:
 
 These reuse the existing device API database and outbound dispatcher credentials.
 The pipeline uses the same Jenkins-local Vault address, `http://vault:8200`, and
-KV v2 as the current driver API jobs. It does not require a new GitHub token;
-Jenkins uses the SCM credentials configured on the job.
+KV v2 as the current driver API jobs. Checkout uses the Jenkins job's SCM credentials; the build job uses the existing
+`kv/jenkins/GITHUB_TOKEN` to push its VERSION commit, like the driver API.
 
 Compose 2.30+ is also needed on agents that run the optional Compose template
 checks. Agents without Compose skip those template checks.
@@ -51,29 +57,48 @@ candidate files are cleaned up after deployment. No secrets enter the image,
 Git archive, version tag, command arguments or committed `.env` files. Docker
 administrators can inspect container environment settings.
 
-## Build and promote
+## Build job
 
-For a development build:
+`build_driver_ws_dispacher` has one parameter: **BUILD_SIZE**, with `PATCH`,
+`MINOR`, or `MAJOR`. The dispatcher starts at `VERSION=0.1.0`; a PATCH build
+publishes `reaxiumapps/driver-ws-dispacher:0.1.1`, writes `0.1.1` to the dispatcher
+VERSION file, commits it, and pushes it back to the configured source branch.
+Minor and major increments reset the lower version components.
 
-| Parameter | Value |
+CI runs Python deployment/configuration tests, shell syntax checks, optional
+Groovy control-flow tests, and Rust tests before producing the release image.
+VERSION is written only after the Docker build and push succeed. The Rust database
+integration test remains opt-in and is skipped; CI does not connect to application
+databases. Dependency and compilation caches are preserved between builds.
+This job never deploys or reads environment-specific database/SSH credentials.
+
+## Deploy job
+
+`deploy_driver_ws_dispacher` deploys an already built image and never builds or
+bumps VERSION. Its parameters match the driver API, plus the listener-location
+settings needed for legacy PHP compatibility:
+
+| Parameter | Purpose |
 | --- | --- |
-| `CLIENT` | Existing client identifier, e.g. `MARTIN_COUNTY` |
-| `ENVIRONMENT` | `DEV` |
-| `BUILD_IMAGE` | `true` |
-| `DEPLOY` | `true` (or `false` for CI only) |
-| `IMAGE_TAG` | Leave blank to use `<commit>-<Jenkins build number>` |
-| `LEGACY_LOCATION` | See below |
+| `CLIENT` | Client identifier, e.g. `MARTIN_COUNTY` |
+| `ENVIRONMENT` | `DEV` or `PROD` |
+| `DEPLOYMENT_TYPE` | `FULL_STACK`, `APPLICATION_ONLY`, or `CLEAN_DEPLOYMENT` |
+| `IMAGE_VERSION` | `LATEST` reads dispatcher VERSION from the selected branch; an explicit tag supports promotion/rollback |
+| `FORCE_DEPLOYMENT` | Recreate an unchanged dispatcher image |
+| `LEGACY_LOCATION` | `CLOUD_CONTAINER` or `HOST`, as described below |
+| `CLOUD_SERVICE` | Existing Cloud Swarm service name; use this or CLOUD_CONTAINER |
+| `CLOUD_CONTAINER` | Alternatively, the existing Cloud Docker container name |
 
-CI runs the Python deployment/configuration tests, shell syntax checks, Rust unit
-and WebSocket/ZeroMQ integration tests, then creates and pushes the release image.
-The Rust database integration test remains opt-in and is skipped in this build;
-CI does not connect to application databases. Release builds use cached dependency
-and compilation mounts. Registry access is still needed on a cold agent.
+FULL_STACK applies the dispatcher configuration and image, including first-time
+installation. APPLICATION_ONLY requires an existing dispatcher. CLEAN_DEPLOYMENT
+removes only the old Rust dispatcher container after the new image is pulled,
+then recreates it; it never removes Cloud, networks, databases or their volumes.
+There are no separate broker/database components in the dispatcher stack.
 
-Promote the **same tested tag** to production using `ENVIRONMENT=PROD`,
-`BUILD_IMAGE=false`, `DEPLOY=true`, and the DEV job's exact `IMAGE_TAG`. Explicit
-tags also support rollback. Avoid reusing tags for different source commits.
-`FORCE_DEPLOYMENT=true` recreates an unchanged Rust image when needed.
+Build once, deploy to DEV, then promote the same tested numeric version to PROD
+using an explicit IMAGE_VERSION such as `0.1.1`. Avoid using LATEST when you need
+to guarantee that production receives the exact version tested in DEV. Older
+explicit tags also support rollback.
 
 ## Stop the old PHP process, keep Cloud running
 
@@ -166,13 +191,13 @@ parameters are required.
 python3 -m unittest discover -s ci_cd -p 'test_*.py' -v
 bash -n ci_cd/build.sh ci_cd/deploy.sh
 # Optional, when a Groovy CLI is available:
-groovy ci_cd/test_jenkins.groovy ci_cd/Jenkinsfile
+groovy ci_cd/test_jenkins.groovy ci_cd
 ```
 
 Deployment tests mock Docker and cover shared-network-namespace selection, host
 mode, pull failures, first-deploy failure handling, and image/config rollback.
 They do not deploy or stop actual services.
 
-The offline Groovy harness mocks Jenkins plugins and checks nested-repository DEV
-build/deploy, standalone PROD promotion, input validation and secret cleanup. It
+The offline Groovy harness mocks Jenkins plugins and checks separate build and deploy jobs, branch/version isolation, DEV/PROD promotion,
+input validation and secret cleanup. It
 does not replace a first validation run on the actual Jenkins controller.

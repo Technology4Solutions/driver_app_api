@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-client= environment= version= location=CLOUD_CONTAINER cloud_container= cloud_service= force=false
+client= environment= version= location=CLOUD_CONTAINER cloud_container= cloud_service= force=false mode=all
 while (($#)); do
   case "$1" in
     --client) client=${2:?}; shift 2 ;;
@@ -11,6 +11,9 @@ while (($#)); do
     --cloud-container) cloud_container=${2:?}; shift 2 ;;
     --cloud-service) cloud_service=${2:?}; shift 2 ;;
     --force) force=true; shift ;;
+    --all) mode=all; shift ;;
+    --app) mode=app; shift ;;
+    --clean) mode=clean; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -64,6 +67,9 @@ if [[ -n "$existing" ]]; then
   cp -- .deployment/runtime.env .deployment/previous.env
   chmod 600 .deployment/previous.env
 fi
+if [[ "$mode" == app && -z "$existing" ]]; then
+  echo 'APPLICATION_ONLY requires an existing dispatcher; use FULL_STACK for the first deployment' >&2; exit 1
+fi
 # Pull before stopping the old Rust container. Never stop PHP or change Cloud.
 docker pull "$DISPATCHER_IMAGE"
 started=false
@@ -92,6 +98,7 @@ recover() {
 }
 trap recover EXIT
 started=true
+if [[ "$mode" == clean ]]; then compose rm --stop --force dispatcher; fi
 force_args=(); if $force; then force_args=(--force-recreate); fi
 compose up --no-build --pull never -d --wait --wait-timeout 120 "${force_args[@]}" dispatcher
 cp -- .deployment/candidate.env .deployment/runtime.env

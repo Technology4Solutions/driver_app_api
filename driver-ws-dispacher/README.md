@@ -7,11 +7,11 @@ messages from existing PHP publishers without changing their message format.
 
 ## Jenkins dev/prod deployment
 
-The pipeline is [ci_cd/Jenkinsfile](ci_cd/Jenkinsfile). While this project lives
-inside `driver_app_api`, use Jenkins script path
-`driver-ws-dispacher/ci_cd/Jenkinsfile`. See [Jenkins setup and migration](ci_cd/README.md)
-for Vault keys, target selection, image promotion, and replacing the old PHP
-WebSocket process without dashboard changes.
+Use two jobs: [JenkinsfileBuild](ci_cd/JenkinsfileBuild) for BUILD_SIZE and
+[JenkinsfileDeploy](ci_cd/JenkinsfileDeploy) for DEV/PROD deployment. In the current
+repository, their Jenkins script paths start with `driver-ws-dispacher/ci_cd/`.
+See [Jenkins setup and migration](ci_cd/README.md) for job fields, Vault keys,
+version promotion, and replacing the old PHP WebSocket process.
 
 ## Run
 

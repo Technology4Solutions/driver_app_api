@@ -2005,6 +2005,7 @@ Jenkins already invokes deploy.sh, which exports them in its own shell.
 ## Standalone WebSocket dispatcher
 
 The independent Rust dispatcher lives in [driver-ws-dispacher/](driver-ws-dispacher/README.md).
-Its dev/prod Jenkins pipeline is `driver-ws-dispacher/ci_cd/Jenkinsfile`; see
+Its Jenkins jobs use `driver-ws-dispacher/ci_cd/JenkinsfileBuild` and
+`driver-ws-dispacher/ci_cd/JenkinsfileDeploy`; see
 [deployment setup](driver-ws-dispacher/ci_cd/README.md). It has its own Cargo workspace,
 Docker build and runtime configuration. The API image excludes this directory.

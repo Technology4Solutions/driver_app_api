@@ -3,7 +3,7 @@ import org.codehaus.groovy.control.CompilerConfiguration
 
 abstract class PipelineHarness extends Script {
     Map params = [:]
-    Map env = [BUILD_NUMBER: '42', DOCKER_CONFIG: '', HOST_IP: 'host.example', SSH_USERNAME: 'ubuntu']
+    Map env = [GIT_BRANCH: 'origin/develop', BUILD_NUMBER: '42', DOCKER_CONFIG: '', HOST_IP: 'host.example', SSH_USERNAME: 'ubuntu']
     Map currentBuild = [:]
     Map scm = [:]
     List calls = []
@@ -17,7 +17,9 @@ abstract class PipelineHarness extends Script {
     def string(Map settings) { settings }
     def choice(Map settings) { settings }
     def booleanParam(Map settings) { settings }
-    def checkout(Object source) { calls << [step: 'checkout'] }
+    def checkout(Object source) { calls << [step: 'checkout']; [GIT_BRANCH: env.GIT_BRANCH] }
+    def readFile(String path) { '0.1.1\n' }
+    def writeFile(Map settings) { calls << [write: settings.file] }
     def fileExists(String path) { path == 'driver-ws-dispacher/Cargo.toml' ? nested : true }
     def pwd(Map options) { '/tmp/dispatcher-jenkins-mock' }
     def stage(String name, Closure body) { calls << [stage: name]; body() }
@@ -54,41 +56,59 @@ abstract class PipelineHarness extends Script {
     def error(String message) { throw new IllegalArgumentException(message) }
 }
 
-def base = [CLIENT: 'TEST', ENVIRONMENT: 'DEV', BUILD_IMAGE: true, DEPLOY: true,
-            IMAGE_TAG: '', LEGACY_LOCATION: 'CLOUD_CONTAINER', CLOUD_SERVICE: 'Cloud_app',
+def base = [CLIENT: 'TEST', ENVIRONMENT: 'DEV', DEPLOYMENT_TYPE: 'FULL_STACK',
+            IMAGE_VERSION: 'LATEST', LEGACY_LOCATION: 'CLOUD_CONTAINER', CLOUD_SERVICE: 'Cloud_app',
             CLOUD_CONTAINER: '', FORCE_DEPLOYMENT: false]
-def pipeline = new File(args ? args[0] : 'ci_cd/Jenkinsfile')
+def directory = new File(args ? args[0] : 'ci_cd')
 def configuration = new CompilerConfiguration(scriptBaseClass: PipelineHarness.name)
-def runCase = { Map settings, boolean nested, boolean failPreparation = false ->
-    def script = new GroovyShell(PipelineHarness.classLoader, new Binding(), configuration).parse(pipeline)
+def runCase = { String file, Map settings, boolean nested, boolean failPreparation = false ->
+    def script = new GroovyShell(PipelineHarness.classLoader, new Binding(), configuration).parse(new File(directory, file))
     script.setParams(settings)
     script.setNested(nested)
     script.setFailPreparation(failPreparation)
     script
 }
 
-def dev = runCase(base, true)
+def build = runCase('JenkinsfileBuild', [BUILD_SIZE: 'PATCH'], true)
+build.run()
+assert build.calls.any { it.directory == 'driver-ws-dispacher' }
+assert build.calls.any { it.shell == 'bash ci_cd/build.sh -t "$BUILD_INCREMENT" --platform linux/amd64' && it.environment.BUILD_INCREMENT == 'patch' }
+assert build.calls.any { it.shell?.contains('git push origin') && it.environment.DISPATCHER_VERSION_FILE == 'driver-ws-dispacher/VERSION' && it.environment.RELEASE_BRANCH == 'develop' }
+assert !build.calls.any { it.remote || it.upload }
+assert !build.calls.any { it.vault?.any { path -> path.contains('SSH_PRIVATE_KEY') || path.contains('reaxium_ci/device_api') } }
+
+def standaloneBuild = runCase('JenkinsfileBuild', [BUILD_SIZE: 'MINOR'], false)
+standaloneBuild.env.GIT_BRANCH = 'origin/release/test'
+standaloneBuild.run()
+assert standaloneBuild.calls.any { it.shell?.contains('git push origin') && it.environment.DISPATCHER_VERSION_FILE == 'VERSION' && it.environment.RELEASE_BRANCH == 'release/test' && it.environment.BUILD_INCREMENT == 'minor' }
+
+def dev = runCase('JenkinsfileDeploy', base, true)
 dev.run()
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_DEV') }
-assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0123456789ab-42 --location CLOUD_CONTAINER --cloud-service Cloud_app') }
-assert dev.calls.any { it.stage == 'Test, build and push' }
+assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --location CLOUD_CONTAINER --all --cloud-service Cloud_app') }
+assert !dev.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert dev.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == 'driver-ws-dispacher' }
 
-def prod = runCase(base + [ENVIRONMENT: 'PROD', BUILD_IMAGE: false, IMAGE_TAG: 'tested-dev-tag', LEGACY_LOCATION: 'HOST', CLOUD_SERVICE: ''], false)
+def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', IMAGE_VERSION: '0.0.9', DEPLOYMENT_TYPE: 'APPLICATION_ONLY', LEGACY_LOCATION: 'HOST', CLOUD_SERVICE: ''], false)
 prod.run()
-assert !prod.calls.any { it.stage == 'Test, build and push' }
 assert prod.calls.any { it.directory == '.' }
 assert prod.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_PROD') }
-assert prod.calls.any { it.remote?.command?.contains('--env PROD --version tested-dev-tag --location HOST') }
+assert prod.calls.any { it.remote?.command?.contains('--env PROD --version 0.0.9 --location HOST --app') }
+assert !prod.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert prod.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == '.' }
 
-def failed = runCase(base, true, true)
+def clean = runCase('JenkinsfileDeploy', base + [DEPLOYMENT_TYPE: 'CLEAN_DEPLOYMENT'], true)
+clean.run()
+assert clean.calls.any { it.remote?.command?.contains('--clean') }
+assert !clean.calls.any { it.remote?.command?.contains('supervisorctl') }
+
+def failed = runCase('JenkinsfileDeploy', base, true, true)
 try { failed.run(); assert false: 'Expected preparation failure' } catch (IllegalStateException expected) { }
 assert failed.calls.any { it.remote?.command?.startsWith('rm -f ') && it.remote.command.contains('registry/config.json') }
 assert failed.calls.any { it.shell == 'rm -f "$KEY_FILE" "$RUNTIME_FILE" "$DEPLOY_ARCHIVE"' }
 
-def invalid = runCase(base + [CLIENT: 'unsafe;command'], true)
+def invalid = runCase('JenkinsfileDeploy', base + [CLIENT: 'unsafe;command'], true)
 try { invalid.run(); assert false: 'Expected invalid client rejection' } catch (IllegalArgumentException expected) { }
 assert !invalid.calls.any { it.vault || it.remote || it.upload }
-println 'Jenkins control-flow checks passed: nested DEV build/deploy, standalone PROD promotion, secret cleanup, and input validation.'
+println 'Split Jenkins job checks passed: versioned builds, branch/version isolation, DEV/PROD deployment, promotion, clean deployment and secret cleanup.'

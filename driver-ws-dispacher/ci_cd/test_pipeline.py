@@ -15,6 +15,63 @@ config = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(config)
 
 
+version_spec = importlib.util.spec_from_file_location('dispatcher_version', ROOT / 'ci_cd/version.py')
+version_module = importlib.util.module_from_spec(version_spec)
+version_spec.loader.exec_module(version_module)
+
+
+class VersionTests(unittest.TestCase):
+    def test_patch_minor_major(self):
+        self.assertEqual(version_module.next_version('1.2.3', 'patch'), '1.2.4')
+        self.assertEqual(version_module.next_version('1.2.3', 'minor'), '1.3.0')
+        self.assertEqual(version_module.next_version('1.2.3', 'major'), '2.0.0')
+
+    def test_reject_invalid_version_or_increment(self):
+        for current, increment in [('01.2.3', 'patch'), ('latest', 'minor'), ('1.2.3', 'other')]:
+            with self.assertRaises(ValueError):
+                version_module.next_version(current, increment)
+
+
+class BuildPublicationTests(unittest.TestCase):
+    def test_version_changes_only_after_successful_build_and_publication(self):
+        for failure, options, expected_version, expected_push in [
+            ('build', [], '1.2.3', False),
+            ('push', [], '1.2.3', True),
+            ('', [], '1.2.4', True),
+            ('', ['--dry-run'], '1.2.3', False),
+        ]:
+            with self.subTest(failure=failure, options=options), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'ci_cd').mkdir()
+                (root / 'build-run').mkdir()
+                (root / 'bin').mkdir()
+                (root / 'VERSION').write_text('1.2.3\n')
+                (root / 'build-run/example.sh').write_text('#!/bin/bash\n')
+                (root / 'ci_cd/test_dummy.py').write_text('import unittest\nclass Smoke(unittest.TestCase):\n    def test_ready(self): pass\n')
+                for name in ('build.sh', 'version.py'):
+                    shutil.copy2(ROOT / 'ci_cd' / name, root / 'ci_cd' / name)
+                (root / 'bin/groovy').write_text('#!/bin/sh\nexit 0\n')
+                (root / 'bin/groovy').chmod(0o755)
+                docker = root / 'bin/docker'
+                docker.write_text('''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['PUBLICATION_TEST_ROOT'])
+with (root/'calls').open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')
+sys.exit(1 if sys.argv[1] == os.getenv('PUBLICATION_FAIL') else 0)
+''')
+                docker.chmod(0o755)
+                env = dict(os.environ, PATH=str(root / 'bin') + ':' + os.environ['PATH'],
+                           PUBLICATION_TEST_ROOT=str(root), PUBLICATION_FAIL=failure)
+                result = subprocess.run(['bash', str(root / 'ci_cd/build.sh'), *options], env=env,
+                                        cwd='/tmp', capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, not bool(failure), result.stderr)
+                self.assertEqual((root / 'VERSION').read_text().strip(), expected_version)
+                calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
+                self.assertEqual(any(call[0] == 'push' for call in calls), expected_push)
+                self.assertIn('reaxiumapps/driver-ws-dispacher:1.2.4', calls[0])
+
+
 class RuntimeConfigurationTests(unittest.TestCase):
     def bundle(self):
         return {
@@ -173,6 +230,22 @@ sys.exit(8)
         result, calls = self.run_deploy('--location', 'HOST', FAIL_PULL='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any('up' in call['args'] or 'stop' in call['args'] for call in calls))
+
+    def test_application_only_requires_existing_dispatcher(self):
+        result, calls = self.run_deploy('--location', 'HOST', '--app')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any('up' in call['args'] or call['args'][0] == 'pull' for call in calls))
+
+    def test_clean_deployment_removes_only_dispatcher_after_pull(self):
+        (self.project / '.deployment/runtime.env').write_text('DATABASE_URL=mysql://old:old@mysql/db\n')
+        result, calls = self.run_deploy('--location', 'HOST', '--clean', EXISTING='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pull = next(i for i, call in enumerate(calls) if call['args'][0] == 'pull')
+        remove = next(i for i, call in enumerate(calls) if 'rm' in call['args'])
+        up = next(i for i, call in enumerate(calls) if 'up' in call['args'])
+        self.assertLess(pull, remove)
+        self.assertLess(remove, up)
+        self.assertEqual(calls[remove]['args'][-1], 'dispatcher')
 
     def test_invalid_target_is_rejected_before_docker(self):
         result, calls = self.run_deploy('--env', 'INVALID')
