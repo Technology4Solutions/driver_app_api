@@ -70,6 +70,11 @@ The deployment host needs Docker Compose **2.30+** (raw env_file support), Bash,
 `flock`, access to the image registry, and a Docker-capable SSH account able to
 create `/home/ubuntu/installation/git_base_files/driver-ws-dispacher`. No Rust
 installation is needed on the target. Images target `linux/amd64`.
+Unlike the API's Swarm deployment, this dispatcher deployment requires Compose.
+If Docker reports `'compose' is not a docker command`, install the Compose v2
+plugin on the target server (version 2.30 or newer). The script also checks
+`~/.docker/cli-plugins/docker-compose` when temporary registry credentials change
+Docker's default plugin discovery directory.
 
 SSH matches the driver API job: the username and private key come from
 `kv/jenkins/<ENVIRONMENT>_SSH_PRIVATE_KEY`, and the host comes from

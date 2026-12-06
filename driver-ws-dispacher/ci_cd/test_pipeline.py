@@ -202,7 +202,8 @@ root = Path(os.environ['MOCK_DEPLOY_ROOT'])
 args = sys.argv[1:]
 with (root / 'calls').open('a') as f:
     f.write(json.dumps({'args':args,'image':os.getenv('DISPATCHER_IMAGE'),'network':os.getenv('DISPATCHER_NETWORK'),'config':os.getenv('RUNTIME_ENV_FILE')})+'\\n')
-if args[:2] == ['compose','version']: print('Docker Compose version v2.30.0'); sys.exit(0)
+if args[:2] == ['compose','version']:
+    print('Docker Compose version v2.30.0'); sys.exit(1 if os.getenv('MISSING_COMPOSE') else 0)
 if args[:2] == ['network', 'inspect']: sys.exit(1 if os.getenv('MISSING_NETWORK') else 0)
 if args[0] == 'inspect':
     template = args[args.index('--format')+1]
@@ -241,6 +242,14 @@ sys.exit(8)
         self.assertFalse(any('stop' in call['args'] for call in calls))
         self.assertTrue((self.project / '.deployment/runtime.env').exists())
         self.assertFalse((self.project / '.deployment/candidate.env').exists())
+
+    def test_missing_compose_fails_before_changing_containers(self):
+        login_home = self.root / 'login-home'
+        login_home.mkdir()
+        result, calls = self.run_deploy(MISSING_COMPOSE='1', HOME=str(login_home))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Docker Compose v2.30+', result.stderr)
+        self.assertFalse(any('up' in call['args'] or call['args'][0] == 'pull' for call in calls))
 
     def test_missing_network_fails_before_replacing_container(self):
         result, calls = self.run_deploy(MISSING_NETWORK='1')

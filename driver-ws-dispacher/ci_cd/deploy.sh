@@ -19,7 +19,20 @@ done
 [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo 'Invalid image version' >&2; exit 1; }
 command -v flock >/dev/null
 command -v docker >/dev/null
-docker compose version >/dev/null
+# DOCKER_CONFIG points to temporary registry credentials during Jenkins deploys.
+# Docker normally discovers user plugins under that directory, so also check
+# the login user's usual plugin directory without copying their credentials.
+compose_command=(docker compose)
+if ! "${compose_command[@]}" version >/dev/null 2>&1; then
+  compose_plugin="${HOME}/.docker/cli-plugins/docker-compose"
+  if [[ -x "$compose_plugin" ]] && "$compose_plugin" version >/dev/null 2>&1; then
+    compose_command=("$compose_plugin")
+  else
+    echo 'Docker Compose v2.30+ is required on the deployment server but was not found.' >&2
+    echo 'Install the Docker Compose plugin on that server, then rerun the deploy job. No image rebuild is needed.' >&2
+    exit 1
+  fi
+fi
 mkdir -p .deployment
 chmod 700 .deployment
 exec 9>.deployment/deploy.lock
@@ -33,7 +46,7 @@ export RUNTIME_ENV_FILE="$PWD/.deployment/candidate.env"
 export DISPATCHER_NETWORK=my_reaxium_api_network
 export DISPATCHER_NETWORK_ALIAS="$COMPOSE_PROJECT_NAME"
 docker network inspect "$DISPATCHER_NETWORK" >/dev/null
-compose() { docker compose --project-directory "$PWD" -f ci_cd/compose.deploy.yaml "$@"; }
+compose() { "${compose_command[@]}" --project-directory "$PWD" -f ci_cd/compose.deploy.yaml "$@"; }
 # Compose 2.30+ is required for env_file format: raw. Validate before changes.
 compose config --quiet
 existing=$(compose ps -a -q dispatcher)
