@@ -9,7 +9,6 @@ abstract class PipelineHarness extends Script {
     List calls = []
     boolean nested = true
     boolean failPreparation = false
-    boolean checkKnownHosts = true
     def node(Closure body) { body() }
     def timeout(Map settings, Closure body) { body() }
     def properties(List settings) { calls << [parameters: settings.find { it instanceof List } ?: []] }
@@ -40,7 +39,7 @@ abstract class PipelineHarness extends Script {
     }
     def file(Map settings) { settings }
     def withCredentials(List settings, Closure body) {
-        env.KNOWN_HOSTS_FILE = '/tmp/mock-known-hosts'
+        calls << [credentials: settings]
         body()
     }
     def sh(Object command) {
@@ -50,10 +49,9 @@ abstract class PipelineHarness extends Script {
     def sshPut(Map settings) { calls << [upload: settings] }
     def sshCommand(Map settings) {
         calls << [remote: settings]
-        if (checkKnownHosts) {
-            assert settings.remote.allowAnyHosts == false
-            assert settings.remote.knownHosts == '/tmp/mock-known-hosts'
-        }
+        assert settings.remote.allowAnyHosts == true
+        assert !settings.remote.containsKey('knownHosts')
+        assert settings.remote.identityFile
         if (failPreparation && settings.command.contains('tar -xf')) throw new IllegalStateException('mock preparation failure')
         ''
     }
@@ -90,6 +88,8 @@ assert standaloneBuild.calls.any { it.shell?.contains('git push origin') && it.e
 def dev = runCase('JenkinsfileDeploy', base, true)
 dev.run()
 assert !dev.calls.any { it.parameters }
+assert !dev.calls.any { it.credentials }
+assert dev.calls.any { it.vault?.contains('kv/jenkins/DEV_SSH_PRIVATE_KEY') }
 assert dev.calls.any { it.shell == 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_DEV') }
@@ -134,7 +134,6 @@ if (new File(parent, 'services/device-api/Cargo.toml').exists()) {
     assert !apiBuild.calls.any { it.remote || it.upload }
 
     def apiDeploy = runCase('../../ci_cd/JenkinsfileDeploy', [CLIENT: 'TEST', ENVIRONMENT: 'PROD', DEPLOYMENT_TYPE: 'FULL_STACK', IMAGE_VERSION: 'LATEST', FORCE_DEPLOYMENT: false, BRANCH: 'release/api-v2'], true)
-    apiDeploy.setCheckKnownHosts(false)
     apiDeploy.run()
     assert !apiDeploy.calls.any { it.parameters }
     assert apiDeploy.calls.any { it.source?.branches?.first()?.name?.toString() == '*/release/api-v2' }

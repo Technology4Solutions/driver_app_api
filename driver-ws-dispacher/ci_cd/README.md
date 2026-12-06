@@ -48,7 +48,6 @@ HashiCorp Vault, SSH Pipeline Steps and Credentials Binding plugins. Configure:
 | Location | Required settings |
 | --- | --- |
 | Jenkins credential `vault-token` | Existing Vault authentication used by the other jobs |
-| Jenkins Secret file `reaxium-known-hosts` | Verified SSH host keys for deployment hosts |
 | Vault `kv/jenkins/GITHUB_TOKEN` | `token` with permission to push the build job's dispatcher VERSION commit |
 | Vault `kv/jenkins/HUB_DOCKER` | `username`, `password` for pushing/pulling `reaxiumapps/driver-ws-dispacher` |
 | Vault `kv/jenkins/DEV_SSH_PRIVATE_KEY` | `username`, `private_key` |
@@ -72,9 +71,12 @@ The deployment host needs Docker Compose **2.30+** (raw env_file support), Bash,
 create `/home/ubuntu/installation/git_base_files/driver-ws-dispacher`. No Rust
 installation is needed on the target. Images target `linux/amd64`.
 
-The SSH host-key file must contain independently verified keys; the pipeline does
-not disable host-key checking. It loads only the five necessary application
-settings from Vault, writes a private runtime env file, and transfers it over SSH.
+SSH matches the driver API job: the username and private key come from
+`kv/jenkins/<ENVIRONMENT>_SSH_PRIVATE_KEY`, and the host comes from
+`kv/jenkins/MACHINE`. SSH Steps uses `identityFile` and `allowAnyHosts: true`,
+so no separate known-hosts credential is required. The pipeline loads the five
+application settings from Vault, writes a private runtime env file, and transfers
+it over SSH.
 The target keeps its active/previous runtime configuration under `.deployment/`
 with directory mode 700 and file mode 600. Registry credentials and failed
 candidate files are cleaned up after deployment. No secrets enter the image,

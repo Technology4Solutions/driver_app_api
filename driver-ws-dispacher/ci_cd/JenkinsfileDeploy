@@ -67,28 +67,26 @@ rm -f "$RUNTIME_FILE"
 '''
                             dir(projectDir) { sh 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
                         }
-                        // Provision trusted host keys in this Jenkins Secret file credential.
-                        withCredentials([file(credentialsId: 'reaxium-known-hosts', variable: 'KNOWN_HOSTS_FILE')]) {
-                            def remote = [name: "dispatcher_${client}_${target}", host: env.HOST_IP, user: env.SSH_USERNAME,
-                                          identityFile: key, knownHosts: env.KNOWN_HOSTS_FILE, allowAnyHosts: false]
-                            def directory = "/home/ubuntu/installation/git_base_files/driver-ws-dispacher/${client}_${target}"
-                            try {
-                                stage('Prepare target') {
-                                    sshCommand remote: remote, command: "umask 077; mkdir -p '${directory}/.deployment/registry'; chmod 700 '${directory}/.deployment' '${directory}/.deployment/registry'"
-                                    sshPut remote: remote, from: archive, into: directory
-                                    sshPut remote: remote, from: runtime, into: "${directory}/.deployment"
-                                    sshPut remote: remote, from: "${env.DOCKER_CONFIG}/config.json", into: "${directory}/.deployment/registry"
-                                    sshCommand remote: remote, command: "cd '${directory}' && tar -xf dispatcher-deployment.tar && rm dispatcher-deployment.tar && mv .deployment/dispatcher-candidate.env .deployment/candidate.env && chmod 600 .deployment/candidate.env .deployment/registry/config.json"
-                                }
-                                def mode = deploymentType == 'APPLICATION_ONLY' ? '--app' : (deploymentType == 'CLEAN_DEPLOYMENT' ? '--clean' : '--all')
-                                def arguments = "--client ${client} --env ${target} --version ${tag} ${mode}"
-                                if (params.FORCE_DEPLOYMENT) arguments += ' --force'
-                                stage('Deploy and verify') {
-                                    sshCommand remote: remote, command: "cd '${directory}' && DOCKER_CONFIG='${directory}/.deployment/registry' bash ci_cd/deploy.sh ${arguments}"
-                                }
-                            } finally {
-                                sshCommand remote: remote, command: "rm -f '${directory}/.deployment/registry/config.json' '${directory}/.deployment/candidate.env'"
+                        // Match the driver API SSH Steps configuration.
+                        def remote = [name: "dispatcher_${client}_${target}", host: env.HOST_IP, user: env.SSH_USERNAME,
+                                      identityFile: key, allowAnyHosts: true]
+                        def directory = "/home/ubuntu/installation/git_base_files/driver-ws-dispacher/${client}_${target}"
+                        try {
+                            stage('Prepare target') {
+                                sshCommand remote: remote, command: "umask 077; mkdir -p '${directory}/.deployment/registry'; chmod 700 '${directory}/.deployment' '${directory}/.deployment/registry'"
+                                sshPut remote: remote, from: archive, into: directory
+                                sshPut remote: remote, from: runtime, into: "${directory}/.deployment"
+                                sshPut remote: remote, from: "${env.DOCKER_CONFIG}/config.json", into: "${directory}/.deployment/registry"
+                                sshCommand remote: remote, command: "cd '${directory}' && tar -xf dispatcher-deployment.tar && rm dispatcher-deployment.tar && mv .deployment/dispatcher-candidate.env .deployment/candidate.env && chmod 600 .deployment/candidate.env .deployment/registry/config.json"
                             }
+                            def mode = deploymentType == 'APPLICATION_ONLY' ? '--app' : (deploymentType == 'CLEAN_DEPLOYMENT' ? '--clean' : '--all')
+                            def arguments = "--client ${client} --env ${target} --version ${tag} ${mode}"
+                            if (params.FORCE_DEPLOYMENT) arguments += ' --force'
+                            stage('Deploy and verify') {
+                                sshCommand remote: remote, command: "cd '${directory}' && DOCKER_CONFIG='${directory}/.deployment/registry' bash ci_cd/deploy.sh ${arguments}"
+                            }
+                        } finally {
+                            sshCommand remote: remote, command: "rm -f '${directory}/.deployment/registry/config.json' '${directory}/.deployment/candidate.env'"
                         }
                     }
                 } finally {
