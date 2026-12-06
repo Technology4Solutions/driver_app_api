@@ -7,8 +7,9 @@ Create two Jenkins **Pipeline from SCM** jobs, matching the driver API layout:
 | `build_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileBuild` |
 | `deploy_driver_ws_dispacher` | `driver-ws-dispacher/ci_cd/JenkinsfileDeploy` |
 
-All four build/deploy jobs (driver API and dispatcher) have a **BRANCH** string
-parameter, defaulting to `develop`. Enter a plain branch name such as
+Build jobs declare their parameters in the Jenkinsfile. Deployment parameters
+for both projects are managed in the Jenkins job UI so custom CLIENT dropdown
+choices are preserved. Create **BRANCH** as a String Parameter with default `develop`. Enter a plain branch name such as
 `YA-DRIVER-WS-DISPACHER` or `feature/example`, without the `*/` SCM prefix.
 Build jobs publish their VERSION commit back to that selected branch; deploy jobs
 check out that branch before archiving files and resolving IMAGE_VERSION=LATEST.
@@ -94,20 +95,23 @@ This job never deploys or reads environment-specific database/SSH credentials.
 ## Deploy job
 
 `deploy_driver_ws_dispacher` deploys an already built image and never builds or
-bumps VERSION. Its parameters match the driver API, plus the listener-location
+bumps VERSION. Enable **This project is parameterized** in the Jenkins job UI and
+create the parameters below. The deploy Jenkinsfiles intentionally do not call
+`properties`, so they do not overwrite UI-defined parameters. Also enable
+**Do not allow concurrent builds** in the job UI. Its parameters match the driver API, plus the listener-location
 settings needed for legacy PHP compatibility:
 
 | Parameter | Purpose |
 | --- | --- |
-| `BRANCH` | Source/configuration branch; defaults to `develop` |
-| `CLIENT` | Client identifier, e.g. `MARTIN_COUNTY` |
-| `ENVIRONMENT` | `DEV` or `PROD` |
-| `DEPLOYMENT_TYPE` | `FULL_STACK`, `APPLICATION_ONLY`, or `CLEAN_DEPLOYMENT` |
-| `IMAGE_VERSION` | `LATEST` reads dispatcher VERSION from the selected branch; an explicit tag supports promotion/rollback |
-| `FORCE_DEPLOYMENT` | Recreate an unchanged dispatcher image |
-| `LEGACY_LOCATION` | `CLOUD_CONTAINER` or `HOST`, as described below |
-| `CLOUD_SERVICE` | Existing Cloud Swarm service name; use this or CLOUD_CONTAINER |
-| `CLOUD_CONTAINER` | Alternatively, the existing Cloud Docker container name |
+| `BRANCH` | String Parameter; default `develop` |
+| `CLIENT` | Choice Parameter; enter your supported client names in the UI |
+| `ENVIRONMENT` | Choice Parameter: `DEV`, `PROD` |
+| `DEPLOYMENT_TYPE` | Choice Parameter: `FULL_STACK`, `APPLICATION_ONLY`, `CLEAN_DEPLOYMENT` |
+| `IMAGE_VERSION` | String Parameter, default `LATEST`; `LATEST` reads dispatcher VERSION from the selected branch; an explicit tag supports promotion/rollback |
+| `FORCE_DEPLOYMENT` | Boolean Parameter, default false; recreate an unchanged dispatcher image |
+| `LEGACY_LOCATION` | Choice Parameter: `CLOUD_CONTAINER`, `HOST` |
+| `CLOUD_SERVICE` | String Parameter, default empty; existing Cloud Swarm service name; use this or CLOUD_CONTAINER |
+| `CLOUD_CONTAINER` | String Parameter, default empty; alternatively, the existing Cloud Docker container name |
 
 FULL_STACK applies the dispatcher configuration and image, including first-time
 installation. APPLICATION_ONLY requires an existing dispatcher. CLEAN_DEPLOYMENT

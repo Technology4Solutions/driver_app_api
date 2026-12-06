@@ -1,13 +1,7 @@
 // Same deployment parameters and Vault SSH/machine credentials as Java develop.
 node {
-    properties([disableConcurrentBuilds(), parameters([
-        string(name: 'BRANCH', defaultValue: 'develop', description: 'Source branch, e.g. develop or feature/example'),
-        string(name: 'CLIENT', defaultValue: '', description: 'Client identifier, e.g. MARTIN_COUNTY'),
-        choice(name: 'ENVIRONMENT', choices: ['DEV', 'PROD'], description: 'Target environment'),
-        choice(name: 'DEPLOYMENT_TYPE', choices: ['FULL_STACK', 'APPLICATION_ONLY', 'CLEAN_DEPLOYMENT'], description: 'Deployment scope'),
-        string(name: 'IMAGE_VERSION', defaultValue: 'LATEST', description: 'LATEST uses VERSION; explicit tags support rollback'),
-        booleanParam(name: 'FORCE_DEPLOYMENT', defaultValue: false, description: 'Force API task recreation')
-    ])])
+    // Deployment parameters are managed in the Jenkins job UI.
+    // Do not call properties(parameters(...)): it would replace UI choices.
     def sourceBranch = params.BRANCH?.trim() ?: 'develop'
     if (!(sourceBranch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/) || sourceBranch.contains('..')) error('Invalid BRANCH: enter a branch name such as develop or feature/example')
     withEnv(["SOURCE_BRANCH=${sourceBranch}"]) { sh 'git check-ref-format --branch "$SOURCE_BRANCH"' }

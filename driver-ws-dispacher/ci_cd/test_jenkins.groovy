@@ -12,11 +12,11 @@ abstract class PipelineHarness extends Script {
     boolean checkKnownHosts = true
     def node(Closure body) { body() }
     def timeout(Map settings, Closure body) { body() }
-    def properties(List settings) { }
+    def properties(List settings) { calls << [parameters: settings.find { it instanceof List } ?: []] }
     def disableConcurrentBuilds() { 'no-concurrent-builds' }
     def parameters(List settings) { settings }
-    def string(Map settings) { settings }
-    def choice(Map settings) { settings }
+    def string(Map settings) { settings + [parameterType: 'string'] }
+    def choice(Map settings) { settings + [parameterType: 'choice'] }
     def booleanParam(Map settings) { settings }
     def checkout(Object source) { calls << [step: 'checkout', source: source]; [GIT_BRANCH: env.GIT_BRANCH] }
     def deleteDir() { calls << [deletedDirectory: true] }
@@ -90,6 +90,7 @@ assert standaloneBuild.calls.any { it.shell?.contains('git push origin') && it.e
 
 def dev = runCase('JenkinsfileDeploy', base, true)
 dev.run()
+assert !dev.calls.any { it.parameters }
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_DEV') }
 assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --location CLOUD_CONTAINER --all --cloud-service Cloud_app') }
@@ -135,6 +136,7 @@ if (new File(parent, 'services/device-api/Cargo.toml').exists()) {
     def apiDeploy = runCase('../../ci_cd/JenkinsfileDeploy', [CLIENT: 'TEST', ENVIRONMENT: 'PROD', DEPLOYMENT_TYPE: 'FULL_STACK', IMAGE_VERSION: 'LATEST', FORCE_DEPLOYMENT: false, BRANCH: 'release/api-v2'], true)
     apiDeploy.setCheckKnownHosts(false)
     apiDeploy.run()
+    assert !apiDeploy.calls.any { it.parameters }
     assert apiDeploy.calls.any { it.source?.branches?.first()?.name?.toString() == '*/release/api-v2' }
     assert apiDeploy.calls.any { it.shell == 'git archive --format=tar -o deployment.tar HEAD' }
     assert !apiDeploy.calls.any { it.shell?.contains('git push') || it.shell?.contains('bash ci_cd/build.sh') }
