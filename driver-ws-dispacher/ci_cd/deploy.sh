@@ -40,14 +40,18 @@ if ! docker network inspect my_reaxium_api_network >/dev/null 2>&1; then
 fi
 # Load the renderer's three literal values without executing or expanding them.
 # Never source the file: passwords can contain shell metacharacters.
-while IFS='=' read -r key value || [[ -n "$key" ]]; do
-  case "$key" in
-    DATABASE_URL|DISPATCHER_USERNAME|DISPATCHER_PASSWORD) export "$key=$value" ;;
-    *) echo 'Unexpected setting in dispatcher runtime configuration' >&2; exit 1 ;;
-  esac
-done < .deployment/candidate.env
-: "${DATABASE_URL:?Missing DATABASE_URL}" "${DISPATCHER_USERNAME:?Missing DISPATCHER_USERNAME}" "${DISPATCHER_PASSWORD:?Missing DISPATCHER_PASSWORD}"
-docker stack config -c ci_cd/docker-compose.swarm.yml >/dev/null
+load_runtime() {
+  local key value
+  unset DATABASE_URL DISPATCHER_USERNAME DISPATCHER_PASSWORD
+  while IFS='=' read -r key value || [[ -n "$key" ]]; do
+    case "$key" in
+      DATABASE_URL|DISPATCHER_USERNAME|DISPATCHER_PASSWORD) export "$key=$value" ;;
+      *) echo 'Unexpected setting in dispatcher runtime configuration' >&2; return 1 ;;
+    esac
+  done < "$1"
+  : "${DATABASE_URL:?Missing DATABASE_URL}" "${DISPATCHER_USERNAME:?Missing DISPATCHER_USERNAME}" "${DISPATCHER_PASSWORD:?Missing DISPATCHER_PASSWORD}"
+}
+load_runtime .deployment/candidate.env
 existing=false
 if docker service inspect "$service" >/dev/null 2>&1; then existing=true; fi
 if [[ "$mode" == app ]] && ! $existing; then
@@ -57,6 +61,7 @@ if $existing; then
   [[ -f .deployment/runtime.env && -f .deployment/active-stack.yml ]] || {
     echo 'Existing dispatcher has no saved runtime configuration/stack for rollback' >&2; exit 1;
   }
+  previous_image=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service")
   cp .deployment/runtime.env .deployment/previous.env
   cp .deployment/active-stack.yml .deployment/previous-stack.yml
 fi
@@ -84,8 +89,10 @@ recover() {
     docker service ps --no-trunc "$service" >&2 || true
     if $existing; then
       echo 'Restoring the previous dispatcher image and configuration.' >&2
-      # The saved stack pins the previously running registry digest. It already
-      # contains escaped dollar signs for this second interpolation.
+      # Reuse the saved template and literal runtime values, pinning the exact
+      # previous service image rather than resolving a mutable registry tag.
+      load_runtime .deployment/previous.env
+      export DISPATCHER_IMAGE="$previous_image"
       if docker stack deploy --with-registry-auth --resolve-image never --compose-file .deployment/previous-stack.yml "$stack" && wait_ready; then
         cp .deployment/previous.env .deployment/runtime.env
         echo 'Previous dispatcher deployment restored.' >&2
@@ -98,8 +105,6 @@ recover() {
   fi
   exit "$result"
 }
-# Stack deploy interpolates YAML even for a previously rendered config. Restore
-# using dollar-escaped saved values (see saving below).
 trap recover EXIT
 started=true
 if [[ "$mode" == clean ]] && $existing; then
@@ -116,10 +121,9 @@ if $force; then
   docker service update --with-registry-auth --detach=true --force "$service" >/dev/null
   wait_ready
 fi
-# Save the exact running digest for rollback, not a mutable registry tag.
-DISPATCHER_IMAGE=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service")
-# Escape dollars in rendered values before the saved file is interpolated again.
-docker stack config -c ci_cd/docker-compose.swarm.yml | sed 's/\$/$$/g' > .deployment/active-stack.yml.tmp
+# Keep the unrendered template: the server's Docker CLI need only support
+# stack deploy, not stack config. Runtime settings are stored separately.
+cp ci_cd/docker-compose.swarm.yml .deployment/active-stack.yml.tmp
 chmod 600 .deployment/active-stack.yml.tmp
 mv .deployment/active-stack.yml.tmp .deployment/active-stack.yml
 cp .deployment/candidate.env .deployment/runtime.env

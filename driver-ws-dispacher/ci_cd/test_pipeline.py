@@ -207,7 +207,7 @@ if args[:2] == ['network','inspect']: sys.exit(1 if os.getenv('MISSING_NETWORK')
 if args[:2] == ['network','create']: sys.exit(0)
 if args[0] == 'pull': sys.exit(1 if os.getenv('FAIL_PULL') else 0)
 if args[:2] == ['stack','config']:
-    print('image: '+os.getenv('DISPATCHER_IMAGE','')+' password: '+os.getenv('DISPATCHER_PASSWORD','')); sys.exit(0)
+    sys.exit(125)  # Production server has no stack config command.
 if args[:2] == ['stack','deploy']:
     if '.deployment/previous-stack.yml' in args: (root / 'rollback').touch()
     else: (root / 'deployed').touch()
@@ -218,7 +218,7 @@ if args[:2] == ['service','inspect']:
         sys.exit(0 if ((os.getenv('EXISTING') and not (root / 'removed').exists()) or (root / 'deployed').exists()) else 1)
     template = args[args.index('--format')+1]
     if 'UpdateStatus' in template: print('paused' if os.getenv('FAIL_HEALTH') and not (root / 'rollback').exists() else 'completed')
-    else: print('reaxiumapps/driver-ws-dispacher:new@sha256:tested')
+    else: print('reaxiumapps/driver-ws-dispacher:old@sha256:previous')
     sys.exit(0)
 if args[:2] == ['service','rm']: (root / 'removed').touch(); sys.exit(0)
 if args[:2] == ['service','update']: sys.exit(0)
@@ -234,7 +234,7 @@ sys.exit(8)
         self.temporary.cleanup()
 
     def previous(self):
-        (self.project / '.deployment/runtime.env').write_text('previous runtime')
+        (self.project / '.deployment/runtime.env').write_text('DATABASE_URL=mysql://old/db\nDISPATCHER_USERNAME=old\nDISPATCHER_PASSWORD=old$literal\n')
         (self.project / '.deployment/active-stack.yml').write_text('previous stack pinned by digest')
 
     def run_deploy(self, *arguments, **environment):
@@ -255,8 +255,9 @@ sys.exit(8)
         self.assertFalse((self.project / 'SHOULD_NOT_EXIST').exists())
         self.assertTrue((self.project / '.deployment/runtime.env').exists())
         saved = (self.project / '.deployment/active-stack.yml').read_text()
-        self.assertIn('@sha256:tested', saved)
-        self.assertIn('$$secret', saved)
+        self.assertIn('${DISPATCHER_IMAGE', saved)
+        self.assertNotIn(self.password, saved)
+        self.assertFalse(any(c['args'][:2] == ['stack','config'] for c in calls))
         self.assertFalse((self.project / '.deployment/candidate.env').exists())
 
     def test_requires_swarm_manager(self):
@@ -278,7 +279,9 @@ sys.exit(8)
         self.assertEqual(len(deploys), 2)
         self.assertIn('.deployment/previous-stack.yml', deploys[1]['args'])
         self.assertIn('never', deploys[1]['args'])
-        self.assertEqual((self.project / '.deployment/runtime.env').read_text(), 'previous runtime')
+        self.assertIn('DISPATCHER_PASSWORD=old$literal', (self.project / '.deployment/runtime.env').read_text())
+        self.assertEqual(deploys[1]['image'], 'reaxiumapps/driver-ws-dispacher:old@sha256:previous')
+        self.assertEqual(deploys[1]['password'], 'old$literal')
         self.assertIn('restored', result.stderr)
 
     def test_failed_first_deployment_removes_only_dispatcher_service(self):

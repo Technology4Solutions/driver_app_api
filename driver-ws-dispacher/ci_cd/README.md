@@ -69,8 +69,8 @@ able to deploy Docker services and create
 is needed on the target. Images target `linux/amd64`.
 
 The optional template test uses `docker stack config` when the Docker CLI is
-available. It is skipped inside the Python-only CI check image. The deployment
-script validates the template with Docker before changing the running service.
+available. It is skipped inside the Python-only CI check image. The deployment uses `stack deploy` directly; it does not require `stack config`
+on the server. Docker validates the template while deploying.
 
 SSH matches the driver API job: the username and private key come from
 `kv/jenkins/<ENVIRONMENT>_SSH_PRIVATE_KEY`, and the host comes from
@@ -164,8 +164,8 @@ waits up to 180 seconds for the database-backed `/ready` health check. Startup
 also requires the WebSocket listener to bind successfully; ZeroMQ is disabled.
 
 If a Rust update fails, the script attempts to restore the previous Rust image
-and its saved runtime settings. The saved stack pins the running image digest,
-so rollback does not depend on a mutable tag. A failed first deployment removes
+and its saved runtime settings. Rollback uses the saved stack template and runtime settings with the previous
+service image digest, so it does not depend on a mutable tag. A failed first deployment removes
 only the new dispatcher service. It never changes database grants, dashboard code, Cloud port
 mappings, or unrelated services. Keep one dispatcher process per client/environment;
 the in-memory broadcast bus does not support load-balanced replicas.
