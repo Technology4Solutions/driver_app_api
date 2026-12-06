@@ -30,6 +30,9 @@ if args[:2] == ['service','ls']:
     if owner in ('legacy','rust','unrelated','remote'): print('owner-id')
     sys.exit(0)
 if args[:2] == ['service','inspect']:
+    if '.Spec.Name' not in args[args.index('--format')+1]:
+        if os.getenv('RETAIN_MAPPING'): print('8585/tcp/host')
+        sys.exit(0)
     if owner in ('legacy','remote'): print('cloud_api|reaxiumapps/school_bus_backend_image:1.0|8585/tcp/host')
     elif owner == 'rust': print('driver-ws-dispacher-test-dev_dispatcher|reaxiumapps/driver-ws-dispacher:1.0|8585/tcp/host')
     else: print('other_app|other/image:1.0|8585/tcp/host')
@@ -52,6 +55,10 @@ import sys
 if any('-H' in arg for arg in sys.argv[1:]): sys.exit(255)
 if os.environ.get('FAIL_SS'): sys.exit(1)
 print('State Recv-Q Send-Q Local Address:Port Peer Address:Port')
+root = Path(os.environ['PORT_TEST_ROOT'])
+if os.environ.get('DELAY_RELEASE') and (root / 'released').exists() and not (root / 'socket-checked').exists():
+    (root / 'socket-checked').touch()
+    print('LISTEN 0 128 0.0.0.0:8585 0.0.0.0:*')
 if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:8585 0.0.0.0:*')
 ''')
         ss.chmod(0o755)
@@ -109,6 +116,16 @@ if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:858
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(call[:2] == ['service','update'] for call in calls))
         self.assertFalse((self.root / '.deployment/legacy-ws-service').exists())
+
+    def test_waits_for_docker_proxy_cleanup(self):
+        result, _ = self.run_script('--release', 'legacy', DELAY_RELEASE='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Waiting for Docker', result.stdout)
+
+    def test_retained_service_mapping_is_reported(self):
+        result, _ = self.run_script('--release', 'legacy', RETAIN_MAPPING='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('still reserves 8585 in the legacy service specification', result.stderr)
 
     def test_failed_cutover_can_restore_legacy_port(self):
         result, _ = self.run_script('--release', 'legacy')

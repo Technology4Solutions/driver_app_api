@@ -57,6 +57,20 @@ if [[ -n "$legacy" ]]; then
     printf '%s\n' "$legacy" > "$state"
     echo 'Removing only its WebSocket mapping; Cloud task will restart, retaining its other ports.'
     timeout 180s docker service update --update-order stop-first --update-parallelism 1 --detach=false --publish-rm 8585 "$legacy"
+    remaining=$(docker service inspect --format '{{range .Spec.EndpointSpec.Ports}}{{if eq .PublishedPort 8585}}{{.TargetPort}}/{{.Protocol}}/{{.PublishMode}}{{end}}{{end}}' "$legacy")
+    if [[ -n "$remaining" ]]; then
+      echo "Docker still reserves 8585 in the legacy service specification ($remaining); refusing to deploy Rust." >&2
+      exit 1
+    fi
+    # A converged service update can precede docker-proxy socket cleanup.
+    deadline=$((SECONDS + 30))
+    while :; do
+      listeners=$(host_listeners)
+      [[ -n "$listeners" ]] || break
+      ((SECONDS < deadline)) || break
+      echo 'Waiting for Docker to release host port 8585...'
+      sleep 2
+    done
   else
     exit 0
   fi
@@ -67,6 +81,8 @@ listeners=$(host_listeners)
 if [[ -n "$listeners" ]]; then
   echo 'Host port 8585 is still occupied by a process or standalone container. No arbitrary process will be killed.' >&2
   echo "$listeners" >&2
+  ss -ltnp 'sport = :8585' >&2 || true
+  docker ps --format 'table {{.ID}}\t{{.Names}}\t{{.Ports}}' >&2 || true
   exit 1
 fi
 echo 'Host port 8585 is available for the Rust dispatcher.'
