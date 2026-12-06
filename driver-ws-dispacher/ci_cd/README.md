@@ -41,7 +41,8 @@ been removed.
 
 ## Jenkins prerequisites
 
-Use a trusted Linux agent with Docker/BuildKit, Python 3, Bash and Git. Install the
+Use a trusted Linux agent with Docker/BuildKit, Bash and Git. Python is provided by the CI helper image;
+it does not need to be installed on the Jenkins agent. Install the
 HashiCorp Vault, SSH Pipeline Steps and Credentials Binding plugins. Configure:
 
 | Location | Required settings |
@@ -60,8 +61,10 @@ The pipeline uses the same Jenkins-local Vault address, `http://vault:8200`, and
 KV v2 as the current driver API jobs. Checkout uses the Jenkins job's SCM credentials; the build job uses the existing
 `kv/jenkins/GITHUB_TOKEN` to push its VERSION commit, like the driver API.
 
-Compose 2.30+ is also needed on agents that run the optional Compose template
-checks. Agents without Compose skip those template checks.
+The Python check image does not include Docker Compose, so its optional Compose
+template test is skipped there. The target host validates the template before
+changing a running service. Local validation with Compose 2.30+ also exercises
+that template test.
 
 The deployment host needs Docker Compose **2.30+** (raw env_file support), Bash,
 `flock`, access to the image registry, and a Docker-capable SSH account able to
@@ -85,7 +88,8 @@ publishes `reaxiumapps/driver-ws-dispacher:0.1.1`, writes `0.1.1` to the dispatc
 VERSION file, commits it, and pushes it back to the configured source branch.
 Minor and major increments reset the lower version components.
 
-CI runs Python deployment/configuration tests, shell syntax checks, optional
+CI runs Python deployment/configuration tests inside a Python Docker stage,
+shell syntax checks on the agent, optional
 Groovy control-flow tests, and Rust tests before producing the release image.
 VERSION is written only after the Docker build and push succeed. The Rust database
 integration test remains opt-in and is skipped; CI does not connect to application
@@ -212,6 +216,9 @@ parameters are required.
 ## Local validation
 
 ```sh
+# Run Python checks without installing Python on the host:
+docker build --target ci-checks -f ci_cd/Dockerfile .
+# Or, when Python is available locally:
 python3 -m unittest discover -s ci_cd -p 'test_*.py' -v
 bash -n ci_cd/build.sh ci_cd/deploy.sh
 # Optional, when a Groovy CLI is available:
@@ -227,3 +234,10 @@ when the parent API repository is present, including branch selection and
 version-push targets, separate builds/deployments, DEV/PROD promotion,
 input validation and secret cleanup. It
 does not replace a first validation run on the actual Jenkins controller.
+
+The build version increment uses Bash, matching the driver API. Python checks
+run in the `ci-checks` Docker stage, and deploy configuration generation runs in
+`python:3.12-slim-bookworm` with networking disabled and no workspace bind mounts.
+This supports Jenkins agents running inside containers with the host Docker
+socket. Vault values are passed by environment-variable name, not in arguments;
+the generated runtime file is redirected to a private file rather than logs.

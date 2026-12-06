@@ -34,11 +34,13 @@ class VersionTests(unittest.TestCase):
 
 class BuildPublicationTests(unittest.TestCase):
     def test_version_changes_only_after_successful_build_and_publication(self):
-        for failure, options, expected_version, expected_push in [
-            ('build', [], '1.2.3', False),
-            ('push', [], '1.2.3', True),
-            ('', [], '1.2.4', True),
-            ('', ['--dry-run'], '1.2.3', False),
+        for failure, options, expected_version, expected_push, tag in [
+            ('build', [], '1.2.3', False, '1.2.4'),
+            ('push', [], '1.2.3', True, '1.2.4'),
+            ('', [], '1.2.4', True, '1.2.4'),
+            ('', ['--dry-run'], '1.2.3', False, '1.2.4'),
+            ('', ['-t', 'minor'], '1.3.0', True, '1.3.0'),
+            ('', ['-t', 'MAJOR'], '2.0.0', True, '2.0.0'),
         ]:
             with self.subTest(failure=failure, options=options), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -47,29 +49,62 @@ class BuildPublicationTests(unittest.TestCase):
                 (root / 'bin').mkdir()
                 (root / 'VERSION').write_text('1.2.3\n')
                 (root / 'build-run/example.sh').write_text('#!/bin/bash\n')
-                (root / 'ci_cd/test_dummy.py').write_text('import unittest\nclass Smoke(unittest.TestCase):\n    def test_ready(self): pass\n')
-                for name in ('build.sh', 'version.py'):
-                    shutil.copy2(ROOT / 'ci_cd' / name, root / 'ci_cd' / name)
-                (root / 'bin/groovy').write_text('#!/bin/sh\nexit 0\n')
-                (root / 'bin/groovy').chmod(0o755)
+                shutil.copy2(ROOT / 'ci_cd/build.sh', root / 'ci_cd/build.sh')
+                # Simulate the Jenkins agent: only Bash utilities and Docker, no Python.
+                for name in ('bash', 'dirname', 'tr'):
+                    (root / 'bin' / name).symlink_to(shutil.which(name))
                 docker = root / 'bin/docker'
-                docker.write_text('''#!/usr/bin/env python3
-import json,os,sys
-from pathlib import Path
-root=Path(os.environ['PUBLICATION_TEST_ROOT'])
-with (root/'calls').open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')
-sys.exit(1 if sys.argv[1] == os.getenv('PUBLICATION_FAIL') else 0)
+                docker.write_text('''#!/bin/bash
+printf '%s\\0' "$@" >> "$PUBLICATION_TEST_ROOT/calls"
+printf '\\n' >> "$PUBLICATION_TEST_ROOT/calls"
+if [[ "$1" == "$PUBLICATION_FAIL" ]]; then exit 1; fi
 ''')
                 docker.chmod(0o755)
-                env = dict(os.environ, PATH=str(root / 'bin') + ':' + os.environ['PATH'],
+                env = dict(os.environ, PATH=str(root / 'bin'),
                            PUBLICATION_TEST_ROOT=str(root), PUBLICATION_FAIL=failure)
+                self.assertIsNone(shutil.which('python3', path=env['PATH']))
                 result = subprocess.run(['bash', str(root / 'ci_cd/build.sh'), *options], env=env,
                                         cwd='/tmp', capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, not bool(failure), result.stderr)
                 self.assertEqual((root / 'VERSION').read_text().strip(), expected_version)
-                calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
+                calls = [line.rstrip(b'\0').decode().split('\0') for line in (root / 'calls').read_bytes().splitlines()]
                 self.assertEqual(any(call[0] == 'push' for call in calls), expected_push)
-                self.assertIn('reaxiumapps/driver-ws-dispacher:1.2.4', calls[0])
+                self.assertIn('reaxiumapps/driver-ws-dispacher:' + tag, calls[0])
+
+
+class RuntimeRendererTests(unittest.TestCase):
+    def test_renderer_works_without_agent_python_and_preserves_previous_file_on_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'bin').mkdir()
+                for name in ('bash', 'dirname', 'mktemp', 'rm', 'chmod', 'mv'):
+                    (root / 'bin' / name).symlink_to(shutil.which(name))
+                docker = root / 'bin/docker'
+                docker.write_text('''#!/bin/bash
+printf '%s\\0' "$@" > "$RENDER_TEST_ARGS"
+if [[ "$RENDER_FAIL" == 1 ]]; then printf 'partial'; exit 1; fi
+printf 'DATABASE_URL=mysql://test:test@mysql/db\\nDISPATCHER_USERNAME=test\\nDISPATCHER_PASSWORD=%s\\n' "$DISPATCHER_PASSWORD"
+''')
+                docker.chmod(0o755)
+                output = root / 'runtime.env'
+                output.write_text('previous configuration\n')
+                env = dict(os.environ, PATH=str(root / 'bin'), RENDER_TEST_ARGS=str(root / 'args'),
+                           RENDER_FAIL='1' if fail else '0', DISPATCHER_PASSWORD='dummy$secret')
+                result = subprocess.run(['bash', str(ROOT / 'ci_cd/render-runtime.sh'), str(output)],
+                                        cwd='/tmp', env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, not fail, result.stderr)
+                if fail:
+                    self.assertEqual(output.read_text(), 'previous configuration\n')
+                else:
+                    self.assertIn('DISPATCHER_PASSWORD=dummy$secret', output.read_text())
+                    self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+                arguments = (root / 'args').read_bytes().decode().split('\0')
+                self.assertIn('none', arguments)
+                self.assertIn('DISPATCHER_PASSWORD', arguments)
+                self.assertNotIn(env['DISPATCHER_PASSWORD'], arguments)
+                self.assertFalse(any(arg.startswith('--mount') for arg in arguments))
+                self.assertEqual(list(root.glob('runtime.env.*')), [])
 
 
 class RuntimeConfigurationTests(unittest.TestCase):

@@ -14,8 +14,16 @@ while (($#)); do
   esac
 done
 current=$(tr -d '[:space:]' < VERSION)
-version=$(python3 ci_cd/version.py "$current" "$bump")
-python3 -m unittest discover -s ci_cd -p 'test_*.py'
+[[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
+IFS=. read -r major minor patch <<< "$current"
+case "${bump,,}" in
+  major) major=$((major+1)); minor=0; patch=0 ;;
+  minor) minor=$((minor+1)); patch=0 ;;
+  patch) patch=$((patch+1)) ;;
+  *) echo 'BUILD_SIZE must be PATCH, MINOR or MAJOR' >&2; exit 1 ;;
+esac
+version="$major.$minor.$patch"
+# Python configuration/deployment checks run inside ci_cd/Dockerfile, not Jenkins.
 if command -v groovy >/dev/null 2>&1; then groovy ci_cd/test_jenkins.groovy ci_cd; fi
 for file in build-run/*.sh ci_cd/*.sh; do bash -n "$file"; done
 docker build --platform "$platform" --progress plain -f ci_cd/Dockerfile \

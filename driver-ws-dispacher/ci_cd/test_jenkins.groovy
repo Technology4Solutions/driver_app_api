@@ -91,6 +91,7 @@ assert standaloneBuild.calls.any { it.shell?.contains('git push origin') && it.e
 def dev = runCase('JenkinsfileDeploy', base, true)
 dev.run()
 assert !dev.calls.any { it.parameters }
+assert dev.calls.any { it.shell == 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_DEV') }
 assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --location CLOUD_CONTAINER --all --cloud-service Cloud_app') }

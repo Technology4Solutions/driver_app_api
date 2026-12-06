@@ -74,7 +74,7 @@ umask 077
 printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
 rm -f "$RUNTIME_FILE"
 '''
-                            dir(projectDir) { sh 'python3 ci_cd/runtime_config.py "$RUNTIME_FILE"' }
+                            dir(projectDir) { sh 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
                         }
                         // Provision trusted host keys in this Jenkins Secret file credential.
                         withCredentials([file(credentialsId: 'reaxium-known-hosts', variable: 'KNOWN_HOSTS_FILE')]) {
