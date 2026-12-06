@@ -61,20 +61,16 @@ The pipeline uses the same Jenkins-local Vault address, `http://vault:8200`, and
 KV v2 as the current driver API jobs. Checkout uses the Jenkins job's SCM credentials; the build job uses the existing
 `kv/jenkins/GITHUB_TOKEN` to push its VERSION commit, like the driver API.
 
-The Python check image does not include Docker Compose, so its optional Compose
-template test is skipped there. The target host validates the template before
-changing a running service. Local validation with Compose 2.30+ also exercises
-that template test.
+Deployment uses `docker stack deploy`, matching the driver API. Docker Compose
+is not required on the Jenkins agent or deployment host. The host must already
+be a Swarm manager, with Bash, `flock`, image registry access, and an SSH account
+able to deploy Docker services and create
+`/home/ubuntu/installation/git_base_files/driver-ws-dispacher`. No Rust installation
+is needed on the target. Images target `linux/amd64`.
 
-The deployment host needs Docker Compose **2.30+** (raw env_file support), Bash,
-`flock`, access to the image registry, and a Docker-capable SSH account able to
-create `/home/ubuntu/installation/git_base_files/driver-ws-dispacher`. No Rust
-installation is needed on the target. Images target `linux/amd64`.
-Unlike the API's Swarm deployment, this dispatcher deployment requires Compose.
-If Docker reports `'compose' is not a docker command`, install the Compose v2
-plugin on the target server (version 2.30 or newer). The script also checks
-`~/.docker/cli-plugins/docker-compose` when temporary registry credentials change
-Docker's default plugin discovery directory.
+The optional template test uses `docker stack config` when the Docker CLI is
+available. It is skipped inside the Python-only CI check image. The deployment
+script validates the template with Docker before changing the running service.
 
 SSH matches the driver API job: the username and private key come from
 `kv/jenkins/<ENVIRONMENT>_SSH_PRIVATE_KEY`, and the host comes from
@@ -86,7 +82,8 @@ The target keeps its active/previous runtime configuration under `.deployment/`
 with directory mode 700 and file mode 600. Registry credentials and failed
 candidate files are cleaned up after deployment. No secrets enter the image,
 Git archive, version tag, command arguments or committed `.env` files. Docker
-administrators can inspect container environment settings.
+administrators can inspect service environment settings. The saved private stack
+files also contain runtime settings and must remain under `.deployment/`.
 
 ## Build job
 
@@ -123,7 +120,7 @@ create the parameters below. The deploy Jenkinsfiles intentionally do not call
 
 FULL_STACK applies the dispatcher configuration and image, including first-time
 installation. APPLICATION_ONLY requires an existing dispatcher. CLEAN_DEPLOYMENT
-removes only the old Rust dispatcher container after the new image is pulled,
+removes only the old dispatcher Swarm service after the new image is pulled,
 then recreates it; it never removes Cloud, networks, databases or their volumes.
 There are no separate broker/database components in the dispatcher stack.
 
@@ -137,8 +134,11 @@ explicit tags also support rollback.
 Production uses the existing external, attachable Docker network
 `my_reaxium_api_network`, also used by the Rust driver API. No Cloud container
 name or PHP process is required. ZeroMQ is disabled in this deployment.
-The deployment checks that the network exists before replacing the dispatcher.
-The dispatcher runs as a single Compose container attached to that network.
+Like the driver API, deployment creates an attachable overlay network if it is
+missing. The dispatcher runs as one Swarm replica attached to that network,
+pinned to the deployment manager so it stays on the selected host. Updates stop
+the old task before starting the new one; active WebSocket clients reconnect.
+The stack name and network alias include the client and environment.
 
 For CLIENT=MARTIN_COUNTY and ENVIRONMENT=DEV, configure the Rust API with:
 
@@ -160,12 +160,13 @@ alias. Use a network-reachable database hostname, not container loopback.
 
 Deployments are serialized per client/environment. The script validates its
 inputs and network target, pulls the candidate image before replacing Rust, and
-waits up to 120 seconds for the database-backed `/ready` health check. Startup
-also requires the WebSocket and ZeroMQ listeners to bind successfully.
+waits up to 180 seconds for the database-backed `/ready` health check. Startup
+also requires the WebSocket listener to bind successfully; ZeroMQ is disabled.
 
 If a Rust update fails, the script attempts to restore the previous Rust image
-and its saved runtime settings. A failed first deployment stops only the new
-Rust container. It never changes database grants, dashboard code, Cloud port
+and its saved runtime settings. The saved stack pins the running image digest,
+so rollback does not depend on a mutable tag. A failed first deployment removes
+only the new dispatcher service. It never changes database grants, dashboard code, Cloud port
 mappings, or unrelated services. Keep one dispatcher process per client/environment;
 the in-memory broadcast bus does not support load-balanced replicas.
 
@@ -193,7 +194,10 @@ bash -n ci_cd/build.sh ci_cd/deploy.sh
 groovy ci_cd/test_jenkins.groovy ci_cd
 ```
 
-Deployment tests mock Docker and cover shared application networking, missing-network validation, pull failures, first-deploy failure handling, and image/config rollback.
+Deployment tests mock Docker and cover Swarm manager validation, shared overlay
+creation, literal credentials, pull failures, readiness failures, forced updates,
+clean deployments, and restoration of the previous image/configuration. The
+Docker CLI template test also checks literal secret preservation on rollback.
 They do not deploy or stop actual services.
 
 The offline Groovy harness mocks Jenkins plugins and checks all four jobs

@@ -17,7 +17,7 @@ node {
         stage('Checkout') {
             checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
             projectDir = fileExists('driver-ws-dispacher/Cargo.toml') ? 'driver-ws-dispacher' : '.'
-            if (!fileExists("${projectDir}/ci_cd/build.sh") || !fileExists("${projectDir}/ci_cd/runtime_config.py") || !fileExists("${projectDir}/src/legacy_zmq.rs")) error('Dispatcher project not found in this checkout')
+            if (!fileExists("${projectDir}/ci_cd/build.sh") || !fileExists("${projectDir}/ci_cd/runtime_config.py") || !fileExists("${projectDir}/ci_cd/docker-compose.swarm.yml")) error('Dispatcher project not found in this checkout')
             if (tag == 'LATEST') tag = readFile("${projectDir}/VERSION").trim()
             if (!(tag ==~ /[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}/)) error('Invalid IMAGE_VERSION')
         }

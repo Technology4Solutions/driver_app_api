@@ -154,32 +154,29 @@ class RuntimeConfigurationTests(unittest.TestCase):
             config.configuration({})
 
 
-class ComposeConfigurationTests(unittest.TestCase):
-    def test_raw_secrets_and_network_modes(self):
+class SwarmConfigurationTests(unittest.TestCase):
+    def test_template_and_saved_rollback_preserve_literal_secrets(self):
         if not shutil.which('docker'):
-            self.skipTest('Docker Compose is not installed')
-        available = subprocess.run(['docker', 'compose', 'version'], capture_output=True)
-        if available.returncode:
-            self.skipTest('Docker Compose is not installed')
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'runtime.env'
-            bundle = RuntimeConfigurationTests().bundle()
-            config.write_configuration(path, bundle)
-            for mode in ('my_reaxium_api_network',):
-                env = dict(os.environ, DISPATCHER_IMAGE='reaxiumapps/driver-ws-dispacher:test',
-                           DISPATCHER_NETWORK=mode, DISPATCHER_NETWORK_ALIAS='dispatcher-test-dev', RUNTIME_ENV_FILE=str(path))
-                result = subprocess.run(['docker', 'compose', '--env-file', '/dev/null', '-f',
-                                         str(ROOT / 'ci_cd/compose.deploy.yaml'), 'config', '--format', 'json'],
-                                        env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                service = json.loads(result.stdout)['services']['dispatcher']
-                self.assertIn('dispatcher_network', service['networks'])
-                self.assertNotIn('network_mode', service)
-                self.assertEqual(service['environment']['ZMQ_BIND'], '')
-                self.assertFalse(service.get('ports'))
-                # Canonical Compose output escapes $ for a safe round trip through YAML.
-                self.assertEqual(service['environment']['DISPATCHER_PASSWORD'].replace('$$', '$'), bundle['DISPATCHER_PASSWORD'])
-                self.assertEqual(service['environment']['DATABASE_URL'], config.configuration(bundle)['DATABASE_URL'])
+            self.skipTest('Docker CLI is not installed')
+        bundle = RuntimeConfigurationTests().bundle()
+        settings = config.configuration(bundle)
+        env = dict(os.environ, **settings, DISPATCHER_IMAGE='example:test',
+                   DISPATCHER_NODE_ID='manager-id', DISPATCHER_NETWORK_ALIAS='dispatcher-test-dev')
+        result = subprocess.run(['docker', 'stack', 'config', '-c',
+                                 str(ROOT / 'ci_cd/docker-compose.swarm.yml')],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('replicas: 1', result.stdout)
+        self.assertIn('my_reaxium_api_network', result.stdout)
+        self.assertIn('node.id == manager-id', result.stdout)
+        self.assertNotIn('ports:', result.stdout)
+        self.assertIn('ZMQ_BIND: ""', result.stdout)
+        # A saved stack is interpolated a second time on rollback.
+        saved = result.stdout.replace('$', '$$')
+        restored = subprocess.run(['docker', 'stack', 'config', '-c', '-'],
+                                  input=saved, env=os.environ, capture_output=True, text=True)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(restored.stdout, result.stdout)
 
 
 class DeploymentTests(unittest.TestCase):
@@ -189,9 +186,11 @@ class DeploymentTests(unittest.TestCase):
         self.project = self.root / 'project'
         (self.project / 'ci_cd').mkdir(parents=True)
         (self.project / '.deployment').mkdir(mode=0o700)
-        for name in ('deploy.sh', 'compose.deploy.yaml'):
+        for name in ('deploy.sh', 'docker-compose.swarm.yml'):
             shutil.copy2(ROOT / 'ci_cd' / name, self.project / 'ci_cd' / name)
-        (self.project / '.deployment/candidate.env').write_text('DATABASE_URL=mysql://test:test@mysql/db\n')
+        self.password = "dummy$secret'\\$(touch SHOULD_NOT_EXIST)=end"
+        (self.project / '.deployment/candidate.env').write_text(
+            'DATABASE_URL=mysql://test:test@mysql/db\nDISPATCHER_USERNAME=test\nDISPATCHER_PASSWORD=' + self.password + '\n')
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         docker = self.bin / 'docker'
@@ -201,23 +200,31 @@ from pathlib import Path
 root = Path(os.environ['MOCK_DEPLOY_ROOT'])
 args = sys.argv[1:]
 with (root / 'calls').open('a') as f:
-    f.write(json.dumps({'args':args,'image':os.getenv('DISPATCHER_IMAGE'),'network':os.getenv('DISPATCHER_NETWORK'),'config':os.getenv('RUNTIME_ENV_FILE')})+'\\n')
-if args[:2] == ['compose','version']:
-    print('Docker Compose version v2.30.0'); sys.exit(1 if os.getenv('MISSING_COMPOSE') else 0)
-if args[:2] == ['network', 'inspect']: sys.exit(1 if os.getenv('MISSING_NETWORK') else 0)
-if args[0] == 'inspect':
+    f.write(json.dumps({'args':args,'image':os.getenv('DISPATCHER_IMAGE'),'password':os.getenv('DISPATCHER_PASSWORD')})+'\\n')
+if args[0] == 'info': print('false' if os.getenv('NOT_MANAGER') else 'true'); sys.exit(0)
+if args[:2] == ['node','inspect']: print('manager-id'); sys.exit(0)
+if args[:2] == ['network','inspect']: sys.exit(1 if os.getenv('MISSING_NETWORK') else 0)
+if args[:2] == ['network','create']: sys.exit(0)
+if args[0] == 'pull': sys.exit(1 if os.getenv('FAIL_PULL') else 0)
+if args[:2] == ['stack','config']:
+    print('image: '+os.getenv('DISPATCHER_IMAGE','')+' password: '+os.getenv('DISPATCHER_PASSWORD','')); sys.exit(0)
+if args[:2] == ['stack','deploy']:
+    if '.deployment/previous-stack.yml' in args: (root / 'rollback').touch()
+    else: (root / 'deployed').touch()
+    sys.exit(1 if os.getenv('FAIL_DEPLOY') and not (root / 'rollback').exists() else 0)
+if args[:2] == ['stack','services']: sys.exit(0)
+if args[:2] == ['service','inspect']:
+    if '--format' not in args:
+        sys.exit(0 if ((os.getenv('EXISTING') and not (root / 'removed').exists()) or (root / 'deployed').exists()) else 1)
     template = args[args.index('--format')+1]
-    if template == '{{.State.Running}}': print('true')
-    elif template == '{{.Id}}': print('cloud-id')
-    elif template == '{{.Image}}': print('sha256:oldimage')
+    if 'UpdateStatus' in template: print('paused' if os.getenv('FAIL_HEALTH') and not (root / 'rollback').exists() else 'completed')
+    else: print('reaxiumapps/driver-ws-dispacher:new@sha256:tested')
     sys.exit(0)
-if args[0] == 'pull':
-    sys.exit(1 if os.getenv('FAIL_PULL') else 0)
-if args[0] == 'compose':
-    if 'config' in args: sys.exit(0)
-    if 'ps' in args and '-q' in args and os.getenv('EXISTING'): print('old-rust')
-    if 'up' in args and os.getenv('FAIL_UP') and os.getenv('DISPATCHER_IMAGE','').endswith(':new'): sys.exit(1)
-    sys.exit(0)
+if args[:2] == ['service','rm']: (root / 'removed').touch(); sys.exit(0)
+if args[:2] == ['service','update']: sys.exit(0)
+if args[:2] == ['service','ps']: sys.exit(0)
+if args[0] == 'ps': print('candidate-container'); sys.exit(0)
+if args[0] == 'inspect': print('healthy'); sys.exit(0)
 sys.exit(8)
 ''')
         docker.chmod(0o755)
@@ -226,72 +233,98 @@ sys.exit(8)
     def tearDown(self):
         self.temporary.cleanup()
 
+    def previous(self):
+        (self.project / '.deployment/runtime.env').write_text('previous runtime')
+        (self.project / '.deployment/active-stack.yml').write_text('previous stack pinned by digest')
+
     def run_deploy(self, *arguments, **environment):
-        env = dict(self.environment, **environment)
         result = subprocess.run(['bash', str(self.project / 'ci_cd/deploy.sh'), '--client', 'TEST', '--env', 'DEV', '--version', 'new', *arguments],
-                                env=env, cwd='/tmp', capture_output=True, text=True)
+                                env=dict(self.environment, **environment), cwd='/tmp', capture_output=True, text=True)
         calls = self.root / 'calls'
         return result, [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
 
-    def test_shared_network_without_cloud_dependency(self):
+    def test_swarm_deploy_has_no_compose_dependency_and_preserves_secrets(self):
         result, calls = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
-        up = next(call for call in calls if 'up' in call['args'])
-        self.assertEqual(up['network'], 'my_reaxium_api_network')
-        self.assertIn('--wait', up['args'])
-        self.assertFalse(any('stop' in call['args'] for call in calls))
+        deploy = next(call for call in calls if call['args'][:2] == ['stack', 'deploy'])
+        self.assertIn('--with-registry-auth', deploy['args'])
+        self.assertEqual(deploy['args'][-1], 'driver-ws-dispacher-test-dev')
+        self.assertEqual(deploy['password'], self.password)
+        self.assertFalse(any('compose' in call['args'] for call in calls))
+        self.assertNotIn(self.password, result.stdout + result.stderr)
+        self.assertFalse((self.project / 'SHOULD_NOT_EXIST').exists())
         self.assertTrue((self.project / '.deployment/runtime.env').exists())
+        saved = (self.project / '.deployment/active-stack.yml').read_text()
+        self.assertIn('@sha256:tested', saved)
+        self.assertIn('$$secret', saved)
         self.assertFalse((self.project / '.deployment/candidate.env').exists())
 
-    def test_missing_compose_fails_before_changing_containers(self):
-        login_home = self.root / 'login-home'
-        login_home.mkdir()
-        result, calls = self.run_deploy(MISSING_COMPOSE='1', HOME=str(login_home))
+    def test_requires_swarm_manager(self):
+        result, calls = self.run_deploy(NOT_MANAGER='1')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Docker Compose v2.30+', result.stderr)
-        self.assertFalse(any('up' in call['args'] or call['args'][0] == 'pull' for call in calls))
+        self.assertIn('Swarm manager', result.stderr)
+        self.assertEqual(len(calls), 1)
 
-    def test_missing_network_fails_before_replacing_container(self):
+    def test_creates_shared_overlay_if_missing(self):
         result, calls = self.run_deploy(MISSING_NETWORK='1')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any('up' in call['args'] for call in calls))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(call['args'][:2] == ['network','create'] and '--attachable' in call['args'] for call in calls))
 
-    def test_health_failure_rolls_back_image_and_configuration(self):
-        (self.project / '.deployment/runtime.env').write_text('DATABASE_URL=mysql://old:old@mysql/db\n')
-        result, calls = self.run_deploy(EXISTING='1', FAIL_UP='1')
+    def test_health_failure_restores_previous_digest_stack_and_runtime(self):
+        self.previous()
+        result, calls = self.run_deploy(EXISTING='1', FAIL_HEALTH='1')
         self.assertNotEqual(result.returncode, 0)
-        up = [call for call in calls if 'up' in call['args']]
-        self.assertEqual([call['image'] for call in up], ['reaxiumapps/driver-ws-dispacher:new', 'sha256:oldimage'])
-        self.assertTrue(up[1]['config'].endswith('previous.env'))
-        self.assertEqual((self.project / '.deployment/runtime.env').read_text(), 'DATABASE_URL=mysql://old:old@mysql/db\n')
+        deploys = [c for c in calls if c['args'][:2] == ['stack','deploy']]
+        self.assertEqual(len(deploys), 2)
+        self.assertIn('.deployment/previous-stack.yml', deploys[1]['args'])
+        self.assertIn('never', deploys[1]['args'])
+        self.assertEqual((self.project / '.deployment/runtime.env').read_text(), 'previous runtime')
+        self.assertIn('restored', result.stderr)
 
-    def test_failed_first_deployment_stops_only_new_rust_container(self):
-        result, calls = self.run_deploy(FAIL_UP='1')
+    def test_failed_first_deployment_removes_only_dispatcher_service(self):
+        result, calls = self.run_deploy(FAIL_HEALTH='1')
         self.assertNotEqual(result.returncode, 0)
-        stopped = [call for call in calls if 'stop' in call['args']]
-        self.assertEqual(len(stopped), 1)
-        self.assertEqual(stopped[0]['args'][-1], 'dispatcher')
+        removed = [c for c in calls if c['args'][:2] == ['service','rm']]
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(removed[0]['args'][-1], 'driver-ws-dispacher-test-dev_dispatcher')
 
-    def test_pull_failure_does_not_change_running_container(self):
+    def test_pull_failure_does_not_change_running_service(self):
         result, calls = self.run_deploy(FAIL_PULL='1')
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any('up' in call['args'] or 'stop' in call['args'] for call in calls))
+        self.assertFalse(any(c['args'][:2] in (['stack','deploy'], ['service','rm']) for c in calls))
 
     def test_application_only_requires_existing_dispatcher(self):
         result, calls = self.run_deploy('--app')
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any('up' in call['args'] or call['args'][0] == 'pull' for call in calls))
+        self.assertFalse(any(c['args'][0] == 'pull' for c in calls))
 
     def test_clean_deployment_removes_only_dispatcher_after_pull(self):
-        (self.project / '.deployment/runtime.env').write_text('DATABASE_URL=mysql://old:old@mysql/db\n')
+        self.previous()
         result, calls = self.run_deploy('--clean', EXISTING='1')
         self.assertEqual(result.returncode, 0, result.stderr)
-        pull = next(i for i, call in enumerate(calls) if call['args'][0] == 'pull')
-        remove = next(i for i, call in enumerate(calls) if 'rm' in call['args'])
-        up = next(i for i, call in enumerate(calls) if 'up' in call['args'])
+        pull = next(i for i,c in enumerate(calls) if c['args'][0] == 'pull')
+        remove = next(i for i,c in enumerate(calls) if c['args'][:2] == ['service','rm'])
+        deploy = next(i for i,c in enumerate(calls) if c['args'][:2] == ['stack','deploy'])
         self.assertLess(pull, remove)
-        self.assertLess(remove, up)
-        self.assertEqual(calls[remove]['args'][-1], 'dispatcher')
+        self.assertLess(remove, deploy)
+
+    def test_force_recreates_dispatcher_task(self):
+        result, calls = self.run_deploy('--force')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(c['args'][:2] == ['service','update'] and '--force' in c['args'] for c in calls))
+
+    def test_failed_stack_update_restores_previous_deployment(self):
+        self.previous()
+        result, calls = self.run_deploy(EXISTING='1', FAIL_DEPLOY='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(any('.deployment/previous-stack.yml' in c['args'] for c in calls))
+        self.assertIn('restored', result.stderr)
+
+    def test_missing_rollback_config_fails_before_pull(self):
+        result, calls = self.run_deploy(EXISTING='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('saved runtime configuration', result.stderr)
+        self.assertFalse(any(c['args'][0] == 'pull' for c in calls))
 
     def test_invalid_target_is_rejected_before_docker(self):
         result, calls = self.run_deploy('--env', 'INVALID')

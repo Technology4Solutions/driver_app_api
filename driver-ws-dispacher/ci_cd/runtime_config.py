@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a private Compose raw env_file from the existing device API Vault keys."""
+"""Write private literal runtime values from the dispatcher Vault keys."""
 import os
 from pathlib import Path
 import sys
@@ -67,7 +67,7 @@ def configuration(values):
 
 def write_configuration(path, values):
     settings = configuration(values)
-    # Compose format: raw preserves dollars, quotes and backslashes literally.
+    # The deploy script reads values literally without sourcing shell code.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as stream:
         stream.write(''.join(f'{key}={value}\n' for key, value in settings.items()))
