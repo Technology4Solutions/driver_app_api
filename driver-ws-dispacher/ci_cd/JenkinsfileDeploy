@@ -61,7 +61,7 @@ fi'''
                         [path: "kv/jenkins/${target}_SSH_PRIVATE_KEY", engineVersion: 2, secretValues: [
                             [envVar: 'SSH_USERNAME', vaultKey: 'username'], [envVar: 'SSH_PRIVATE_KEY', vaultKey: 'private_key']]],
                         [path: 'kv/jenkins/MACHINE', engineVersion: 2, secretValues: [[envVar: 'HOST_IP', vaultKey: "${client}_${target}_IP"]]],
-                        [path: "kv/reaxium_ci/device_api/${client}_${target}", engineVersion: 2, secretValues: [
+                        [path: "kv/reaxium_ci/driver_ws_dispatcher/${client}_${target}", engineVersion: 2, secretValues: [
                             [envVar: 'SCHOOL_BUS_DATASOURCE_URL', vaultKey: 'SCHOOL_BUS_DATASOURCE_URL'],
                             [envVar: 'SCHOOL_BUS_DATASOURCE_USERNAME', vaultKey: 'SCHOOL_BUS_DATASOURCE_USERNAME'],
                             [envVar: 'SCHOOL_BUS_DATASOURCE_PASSWORD', vaultKey: 'SCHOOL_BUS_DATASOURCE_PASSWORD'],

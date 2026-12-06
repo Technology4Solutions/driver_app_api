@@ -80,7 +80,7 @@ assert build.calls.any { it.source?.branches?.first()?.name?.toString() == '*/de
 assert build.calls.any { it.shell == 'bash ci_cd/build.sh -t "$BUILD_INCREMENT" --platform linux/amd64' && it.environment.BUILD_INCREMENT == 'patch' }
 assert build.calls.any { it.shell?.contains('git push origin') && it.environment.DISPATCHER_VERSION_FILE == 'driver-ws-dispacher/VERSION' && it.environment.RELEASE_BRANCH == 'develop' }
 assert !build.calls.any { it.remote || it.upload }
-assert !build.calls.any { it.vault?.any { path -> path.contains('SSH_PRIVATE_KEY') || path.contains('reaxium_ci/device_api') } }
+assert !build.calls.any { it.vault?.any { path -> path.contains('SSH_PRIVATE_KEY') || path.contains('reaxium_ci/') } }
 
 def standaloneBuild = runCase('JenkinsfileBuild', [BUILD_SIZE: 'MINOR', BRANCH: 'release/test'], false)
 standaloneBuild.env.GIT_BRANCH = 'origin/unrelated-bootstrap-branch'
@@ -93,7 +93,7 @@ dev.run()
 assert !dev.calls.any { it.parameters }
 assert dev.calls.any { it.shell == 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
-assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_DEV') }
+assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_DEV') }
 assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --location CLOUD_CONTAINER --all --cloud-service Cloud_app') }
 assert !dev.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert dev.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == 'driver-ws-dispacher' }
@@ -102,7 +102,7 @@ def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', BRANCH: 'fe
 prod.run()
 assert prod.calls.any { it.directory == '.' }
 assert prod.calls.any { it.source?.branches?.first()?.name?.toString() == '*/feature/dispatcher-release' }
-assert prod.calls.any { it.vault?.contains('kv/reaxium_ci/device_api/TEST_PROD') }
+assert prod.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_PROD') }
 assert prod.calls.any { it.remote?.command?.contains('--env PROD --version 0.0.9 --location HOST --app') }
 assert !prod.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert prod.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == '.' }

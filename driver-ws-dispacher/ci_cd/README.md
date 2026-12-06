@@ -54,9 +54,10 @@ HashiCorp Vault, SSH Pipeline Steps and Credentials Binding plugins. Configure:
 | Vault `kv/jenkins/DEV_SSH_PRIVATE_KEY` | `username`, `private_key` |
 | Vault `kv/jenkins/PROD_SSH_PRIVATE_KEY` | `username`, `private_key` |
 | Vault `kv/jenkins/MACHINE` | `<CLIENT>_DEV_IP` and `<CLIENT>_PROD_IP` |
-| Vault `kv/reaxium_ci/device_api/<CLIENT>_<ENVIRONMENT>` | `SCHOOL_BUS_DATASOURCE_URL`, `SCHOOL_BUS_DATASOURCE_USERNAME`, `SCHOOL_BUS_DATASOURCE_PASSWORD`, `DISPATCHER_USERNAME`, `DISPATCHER_PASSWORD` |
+| Vault `kv/reaxium_ci/driver_ws_dispatcher/<CLIENT>_<ENVIRONMENT>` | `SCHOOL_BUS_DATASOURCE_URL`, `SCHOOL_BUS_DATASOURCE_USERNAME`, `SCHOOL_BUS_DATASOURCE_PASSWORD`, `DISPATCHER_USERNAME`, `DISPATCHER_PASSWORD` |
 
-These reuse the existing device API database and outbound dispatcher credentials.
+This dedicated dispatcher secret should use the same database settings as the
+driver API and matching outbound dispatcher credentials.
 The pipeline uses the same Jenkins-local Vault address, `http://vault:8200`, and
 KV v2 as the current driver API jobs. Checkout uses the Jenkins job's SCM credentials; the build job uses the existing
 `kv/jenkins/GITHUB_TOKEN` to push its VERSION commit, like the driver API.
@@ -208,7 +209,7 @@ On the target, deployment files live under:
 ```
 
 Native Rust `DATABASE_URL` and `DB_*` settings are also supported by
-`runtime_config.py`, but the supplied Jenkins job explicitly reads the shared Java
+`runtime_config.py`, but the supplied Jenkins job explicitly reads the dispatcher
 `SCHOOL_BUS_DATASOURCE_*` Vault keys. JDBC-only query options are not copied to
 SQLx; configure an explicit SQLx `DATABASE_URL` mapping in the job if custom TLS
 parameters are required.
