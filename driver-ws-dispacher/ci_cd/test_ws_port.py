@@ -48,14 +48,18 @@ sys.exit(8)
         ss.write_text('''#!/usr/bin/env python3
 import os
 from pathlib import Path
+import sys
+if any('-H' in arg for arg in sys.argv[1:]): sys.exit(255)
+if os.environ.get('FAIL_SS'): sys.exit(1)
+print('State Recv-Q Send-Q Local Address:Port Peer Address:Port')
 if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:8585 0.0.0.0:*')
 ''')
         ss.chmod(0o755)
 
-    def run_script(self, action, owner=''):
+    def run_script(self, action, owner='', **extra):
         result = subprocess.run(['bash', str(self.root / 'ci_cd/prepare-ws-port.sh'), action, SERVICE],
                                 env=dict(os.environ, PATH=str(self.root / 'bin') + ':' + os.environ['PATH'],
-                                         PORT_TEST_ROOT=str(self.root), PORT_OWNER=owner),
+                                         PORT_TEST_ROOT=str(self.root), PORT_OWNER=owner, **extra),
                                 capture_output=True, text=True)
         log = self.root / 'calls'
         return result, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -74,7 +78,7 @@ if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:858
         result, calls = self.run_script('--release', 'legacy')
         self.assertEqual(result.returncode, 0, result.stderr)
         updates = [c for c in calls if c[:2] == ['service','update']]
-        self.assertEqual(updates, [['service','update','--detach=false','--publish-rm','8585','cloud_api']])
+        self.assertEqual(updates, [['service','update','--update-order','stop-first','--update-parallelism','1','--detach=false','--publish-rm','8585','cloud_api']])
         self.assertEqual((self.root / '.deployment/legacy-ws-service').read_text(), 'cloud_api\n')
 
     def test_existing_rust_port_is_retained(self):
@@ -99,6 +103,12 @@ if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:858
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('no task on this host', result.stderr)
         self.assertFalse(any(call[:2] == ['service','update'] for call in calls))
+
+    def test_failed_socket_check_does_not_change_legacy_service(self):
+        result, calls = self.run_script('--release', 'legacy', FAIL_SS='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(call[:2] == ['service','update'] for call in calls))
+        self.assertFalse((self.root / '.deployment/legacy-ws-service').exists())
 
     def test_failed_cutover_can_restore_legacy_port(self):
         result, _ = self.run_script('--release', 'legacy')

@@ -15,10 +15,16 @@ if [[ "$action" == --restore ]]; then
   read -r legacy < "$state"
   [[ "$legacy" =~ ^[A-Za-z0-9_.-]+$ ]] || exit 1
   echo "Restoring legacy WebSocket mapping on $legacy."
-  docker service update --detach=false --publish-add published=8585,target=8585,protocol=tcp,mode=host "$legacy"
+  timeout 180s docker service update --update-order stop-first --update-parallelism 1 --detach=false --publish-add published=8585,target=8585,protocol=tcp,mode=host "$legacy"
   rm -f "$state"
   exit 0
 fi
+# Validate host tooling before any service mutation. Older iproute2 releases
+# have no -H option, so strip the header from the portable -ltn output.
+command -v ss >/dev/null || { echo 'Install iproute2 (ss) for the host port check.' >&2; exit 1; }
+command -v timeout >/dev/null
+host_listeners() { ss -ltn 'sport = :8585' | awk 'NR > 1'; }
+listeners=$(host_listeners)
 legacy= current=false
 service_ids=$(docker service ls -q)
 for service_id in $service_ids; do
@@ -50,15 +56,14 @@ if [[ -n "$legacy" ]]; then
   if [[ "$action" == --release ]]; then
     printf '%s\n' "$legacy" > "$state"
     echo 'Removing only its WebSocket mapping; Cloud task will restart, retaining its other ports.'
-    docker service update --detach=false --publish-rm 8585 "$legacy"
+    timeout 180s docker service update --update-order stop-first --update-parallelism 1 --detach=false --publish-rm 8585 "$legacy"
   else
     exit 0
   fi
 fi
 # Docker reservations are checked above; now catch host processes/standalone
 # containers. ss is read-only and needs no process-owner privileges here.
-command -v ss >/dev/null || { echo 'Install iproute2 (ss) for the host port check.' >&2; exit 1; }
-listeners=$(ss -H -ltn 'sport = :8585')
+listeners=$(host_listeners)
 if [[ -n "$listeners" ]]; then
   echo 'Host port 8585 is still occupied by a process or standalone container. No arbitrary process will be killed.' >&2
   echo "$listeners" >&2

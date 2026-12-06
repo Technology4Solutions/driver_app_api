@@ -169,7 +169,8 @@ the candidate image has been pulled and before applying the Rust stack.
 - A local Swarm service using `reaxiumapps/school_bus_backend_image` and the
   expected 8585-to-8585 host mapping is identified as legacy Cloud. The script
   removes only that published mapping with `docker service update --publish-rm`.
-  This may restart the Cloud task and briefly interrupt its HTTP service.
+  The update uses stop-first ordering and a 180-second command timeout. It may
+  restart the Cloud task and briefly interrupt its HTTP service.
 - Unrelated services, legacy services on other hosts, and unidentified host
   listeners cause deployment to fail without killing arbitrary processes.
 
