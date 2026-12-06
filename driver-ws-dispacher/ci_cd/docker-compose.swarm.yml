@@ -13,6 +13,11 @@ services:
     networks:
       my_reaxium_api_network:
         aliases: ["${DISPATCHER_NETWORK_ALIAS:?Set DISPATCHER_NETWORK_ALIAS}"]
+    ports:
+      - target: 8585
+        published: 8585
+        protocol: tcp
+        mode: host
     stop_grace_period: 15s
     healthcheck:
       test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8082/ready']

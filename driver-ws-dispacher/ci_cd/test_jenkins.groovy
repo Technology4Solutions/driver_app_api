@@ -94,6 +94,7 @@ assert dev.calls.any { it.shell == 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_DEV') }
 assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --all') }
+assert dev.calls.findIndexOf { it.stage == 'Check WebSocket port' } < dev.calls.findIndexOf { it.stage == 'Deploy and verify' }
 assert !dev.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert dev.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == 'driver-ws-dispacher' }
 
@@ -109,7 +110,7 @@ assert prod.calls.any { it.shell?.contains('git archive') && it.environment.DISP
 def clean = runCase('JenkinsfileDeploy', base + [DEPLOYMENT_TYPE: 'CLEAN_DEPLOYMENT'], true)
 clean.run()
 assert clean.calls.any { it.remote?.command?.contains('--clean') }
-assert !clean.calls.any { it.remote?.command?.contains('supervisorctl') }
+assert clean.calls.any { it.remote?.command?.contains('prepare-ws-port.sh --check driver-ws-dispacher-test-dev_dispatcher') }
 
 def failed = runCase('JenkinsfileDeploy', base, true, true)
 try { failed.run(); assert false: 'Expected preparation failure' } catch (IllegalStateException expected) { }

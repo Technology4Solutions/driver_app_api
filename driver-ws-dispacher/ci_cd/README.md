@@ -82,8 +82,7 @@ The target keeps its active/previous runtime configuration under `.deployment/`
 with directory mode 700 and file mode 600. Registry credentials and failed
 candidate files are cleaned up after deployment. No secrets enter the image,
 Git archive, version tag, command arguments or committed `.env` files. Docker
-administrators can inspect service environment settings. The saved private stack
-files also contain runtime settings and must remain under `.deployment/`.
+administrators can inspect service environment settings. Saved stack templates and private runtime files remain under `.deployment/`.
 
 ## Build job
 
@@ -149,12 +148,37 @@ DEVICES_API_EXPORT_DEVICE_STATUS_URL=http://driver-ws-dispacher-martin_county-de
 
 Set these values in the driver API configuration, with matching
 DISPATCHER_USERNAME and DISPATCHER_PASSWORD.
-Route the dashboard's existing public WebSocket URL through the reverse proxy
-to `driver-ws-dispacher-martin_county-dev:8585` on the same network, preserving
-`/sb_wss/` and WebSocket upgrade headers. Angular needs no change if its public
-URL stays the same. HTTP and WebSocket ports are not published on the host.
-Only the proxy exposes the WebSocket endpoint publicly. PROD uses the `-prod`
+Apache on the host can retain its existing `localhost:8585` destination.
+A proxy attached to the overlay network can alternatively use
+`driver-ws-dispacher-martin_county-dev:8585`. Both `/` and `/sb_wss/` support
+WebSocket upgrades. Angular needs no changes. HTTP port 8082 remains private. WebSocket port 8585 is published in host mode,
+so Apache can keep `ProxyPass /sb_wss/ ws://localhost:8585/` and the dashboard
+keeps its existing public URL. Host-mode publishing listens on the host's
+interfaces; the server firewall must restrict direct access to 8585 if clients
+should connect only through Apache. PROD uses the `-prod`
 alias. Use a network-reachable database hostname, not container loopback.
+
+## Port check and legacy cutover
+
+Jenkins runs `ci_cd/prepare-ws-port.sh --check <dispatcher-service>` before the
+deploy step. The deploy script runs `--release` under its deployment lock, after
+the candidate image has been pulled and before applying the Rust stack.
+
+- A free host port 8585 needs no action.
+- An existing matching Rust service keeps its port during a normal update.
+- A local Swarm service using `reaxiumapps/school_bus_backend_image` and the
+  expected 8585-to-8585 host mapping is identified as legacy Cloud. The script
+  removes only that published mapping with `docker service update --publish-rm`.
+  This may restart the Cloud task and briefly interrupt its HTTP service.
+- Unrelated services, legacy services on other hosts, and unidentified host
+  listeners cause deployment to fail without killing arbitrary processes.
+
+Removing the mapping releases Docker's reservation; killing PHP alone would not.
+This does not stop the internal legacy PHP process or remove the Cloud service.
+If the first Rust deployment fails, the script attempts to remove the candidate
+service and restore Cloud's original port mapping. After successful cutover,
+remove 8585 from future Cloud deployment definitions so Cloud redeployments do
+not try to reclaim it. The host needs `ss` (the `iproute2` package).
 
 ## Rollout and rollback
 
@@ -166,8 +190,8 @@ also requires the WebSocket listener to bind successfully; ZeroMQ is disabled.
 If a Rust update fails, the script attempts to restore the previous Rust image
 and its saved runtime settings. Rollback uses the saved stack template and runtime settings with the previous
 service image digest, so it does not depend on a mutable tag. A failed first deployment removes
-only the new dispatcher service. It never changes database grants, dashboard code, Cloud port
-mappings, or unrelated services. Keep one dispatcher process per client/environment;
+only the new dispatcher service. It never changes database grants, dashboard code, or unrelated services. The initial legacy cutover changes only Cloud's published
+WebSocket port mapping; its HTTP and other port mappings are retained. Keep one dispatcher process per client/environment;
 the in-memory broadcast bus does not support load-balanced replicas.
 
 On the target, deployment files live under:

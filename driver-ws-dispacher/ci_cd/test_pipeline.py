@@ -169,7 +169,9 @@ class SwarmConfigurationTests(unittest.TestCase):
         self.assertIn('replicas: 1', result.stdout)
         self.assertIn('my_reaxium_api_network', result.stdout)
         self.assertIn('node.id == manager-id', result.stdout)
-        self.assertNotIn('ports:', result.stdout)
+        self.assertIn('published: 8585', result.stdout)
+        self.assertIn('mode: host', result.stdout)
+        self.assertNotIn('published: 8082', result.stdout)
         self.assertIn('ZMQ_BIND: ""', result.stdout)
         # A saved stack is interpolated a second time on rollback.
         saved = result.stdout.replace('$', '$$')
@@ -186,13 +188,16 @@ class DeploymentTests(unittest.TestCase):
         self.project = self.root / 'project'
         (self.project / 'ci_cd').mkdir(parents=True)
         (self.project / '.deployment').mkdir(mode=0o700)
-        for name in ('deploy.sh', 'docker-compose.swarm.yml'):
+        for name in ('deploy.sh', 'docker-compose.swarm.yml', 'prepare-ws-port.sh'):
             shutil.copy2(ROOT / 'ci_cd' / name, self.project / 'ci_cd' / name)
         self.password = "dummy$secret'\\$(touch SHOULD_NOT_EXIST)=end"
         (self.project / '.deployment/candidate.env').write_text(
             'DATABASE_URL=mysql://test:test@mysql/db\nDISPATCHER_USERNAME=test\nDISPATCHER_PASSWORD=' + self.password + '\n')
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        ss = self.bin / 'ss'
+        ss.write_text('#!/bin/sh\nexit 0\n')
+        ss.chmod(0o755)
         docker = self.bin / 'docker'
         docker.write_text('''#!/usr/bin/env python3
 import json, os, sys
@@ -213,9 +218,10 @@ if args[:2] == ['stack','deploy']:
     else: (root / 'deployed').touch()
     sys.exit(1 if os.getenv('FAIL_DEPLOY') and not (root / 'rollback').exists() else 0)
 if args[:2] == ['stack','services']: sys.exit(0)
+if args[:2] == ['service','ls']: sys.exit(0)
 if args[:2] == ['service','inspect']:
     if '--format' not in args:
-        sys.exit(0 if ((os.getenv('EXISTING') and not (root / 'removed').exists()) or (root / 'deployed').exists()) else 1)
+        sys.exit(0 if ((os.getenv('EXISTING') and not (root / 'removed').exists()) or ((root / 'deployed').exists() and not (root / 'removed').exists())) else 1)
     template = args[args.index('--format')+1]
     if 'UpdateStatus' in template: print('paused' if os.getenv('FAIL_HEALTH') and not (root / 'rollback').exists() else 'completed')
     else: print('reaxiumapps/driver-ws-dispacher:old@sha256:previous')

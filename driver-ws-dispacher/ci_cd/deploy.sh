@@ -101,12 +101,17 @@ recover() {
       fi
     else
       docker service rm "$service" >&2 || true
+      # Allow Docker to release the candidate reservation before restoring Cloud.
+      deadline=$((SECONDS + 60))
+      while docker service inspect "$service" >/dev/null 2>&1 && ((SECONDS < deadline)); do sleep 2; done
     fi
+    bash ci_cd/prepare-ws-port.sh --restore "$service" >&2 || true
   fi
   exit "$result"
 }
 trap recover EXIT
 started=true
+bash ci_cd/prepare-ws-port.sh --release "$service"
 if [[ "$mode" == clean ]] && $existing; then
   docker service rm "$service"
   deadline=$((SECONDS + 60))
@@ -129,6 +134,8 @@ mv .deployment/active-stack.yml.tmp .deployment/active-stack.yml
 cp .deployment/candidate.env .deployment/runtime.env
 chmod 600 .deployment/runtime.env
 rm -f .deployment/candidate.env
+# Cutover succeeded; do not restore the old port on subsequent updates.
+rm -f .deployment/legacy-ws-service
 started=false
 docker stack services "$stack"
 echo "Dispatcher ready: $client $environment version $version (Docker Swarm)"

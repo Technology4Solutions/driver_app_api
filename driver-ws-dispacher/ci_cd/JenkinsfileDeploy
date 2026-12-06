@@ -82,6 +82,9 @@ rm -f "$RUNTIME_FILE"
                             def mode = deploymentType == 'APPLICATION_ONLY' ? '--app' : (deploymentType == 'CLEAN_DEPLOYMENT' ? '--clean' : '--all')
                             def arguments = "--client ${client} --env ${target} --version ${tag} ${mode}"
                             if (params.FORCE_DEPLOYMENT) arguments += ' --force'
+                            stage('Check WebSocket port') {
+                                sshCommand remote: remote, command: "cd '${directory}' && bash ci_cd/prepare-ws-port.sh --check driver-ws-dispacher-${client.toLowerCase()}-${target.toLowerCase()}_dispatcher"
+                            }
                             stage('Deploy and verify') {
                                 sshCommand remote: remote, command: "cd '${directory}' && DOCKER_CONFIG='${directory}/.deployment/registry' bash ci_cd/deploy.sh ${arguments}"
                             }
