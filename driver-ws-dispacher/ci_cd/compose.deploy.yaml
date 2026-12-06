@@ -1,16 +1,18 @@
-# No host ports are published. CLOUD_CONTAINER reuses Cloud's existing namespace
-# and its existing proxy/port mappings; HOST binds both web listeners to loopback.
+# Internal HTTP and WebSocket listeners; the reverse proxy provides public WSS.
 services:
   dispatcher:
     image: ${DISPATCHER_IMAGE:?Set DISPATCHER_IMAGE}
-    network_mode: ${DISPATCHER_NETWORK_MODE:?Set DISPATCHER_NETWORK_MODE}
+    networks:
+      dispatcher_network:
+        aliases:
+          - ${DISPATCHER_NETWORK_ALIAS:?Set DISPATCHER_NETWORK_ALIAS}
     env_file:
       - path: ${RUNTIME_ENV_FILE:?Set RUNTIME_ENV_FILE}
         format: raw
     environment:
-      HTTP_BIND: ${DISPATCHER_HTTP_BIND:-127.0.0.1:8082}
-      WS_BIND: ${DISPATCHER_WS_BIND:-127.0.0.1:8585}
-      ZMQ_BIND: tcp://127.0.0.1:5555
+      HTTP_BIND: 0.0.0.0:8082
+      WS_BIND: 0.0.0.0:8585
+      ZMQ_BIND: ""
       RUST_LOG: info
     restart: unless-stopped
     stop_grace_period: 15s
@@ -20,3 +22,8 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 5
+
+networks:
+  dispatcher_network:
+    external: true
+    name: ${DISPATCHER_NETWORK:-my_reaxium_api_network}

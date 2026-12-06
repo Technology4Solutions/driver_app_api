@@ -61,8 +61,7 @@ abstract class PipelineHarness extends Script {
 }
 
 def base = [CLIENT: 'TEST', ENVIRONMENT: 'DEV', DEPLOYMENT_TYPE: 'FULL_STACK',
-            IMAGE_VERSION: 'LATEST', LEGACY_LOCATION: 'CLOUD_CONTAINER', CLOUD_SERVICE: 'Cloud_app',
-            CLOUD_CONTAINER: '', FORCE_DEPLOYMENT: false]
+            IMAGE_VERSION: 'LATEST', FORCE_DEPLOYMENT: false]
 def directory = new File(args ? args[0] : 'ci_cd')
 def configuration = new CompilerConfiguration(scriptBaseClass: PipelineHarness.name)
 def runCase = { String file, Map settings, boolean nested, boolean failPreparation = false ->
@@ -94,16 +93,16 @@ assert !dev.calls.any { it.parameters }
 assert dev.calls.any { it.shell == 'bash ci_cd/render-runtime.sh "$RUNTIME_FILE"' }
 assert dev.calls.any { it.directory == 'driver-ws-dispacher' }
 assert dev.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_DEV') }
-assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --location CLOUD_CONTAINER --all --cloud-service Cloud_app') }
+assert dev.calls.any { it.remote?.command?.contains('--env DEV --version 0.1.1 --all') }
 assert !dev.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert dev.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == 'driver-ws-dispacher' }
 
-def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', BRANCH: 'feature/dispatcher-release', IMAGE_VERSION: '0.0.9', DEPLOYMENT_TYPE: 'APPLICATION_ONLY', LEGACY_LOCATION: 'HOST', CLOUD_SERVICE: ''], false)
+def prod = runCase('JenkinsfileDeploy', base + [ENVIRONMENT: 'PROD', BRANCH: 'feature/dispatcher-release', IMAGE_VERSION: '0.0.9', DEPLOYMENT_TYPE: 'APPLICATION_ONLY'], false)
 prod.run()
 assert prod.calls.any { it.directory == '.' }
 assert prod.calls.any { it.source?.branches?.first()?.name?.toString() == '*/feature/dispatcher-release' }
 assert prod.calls.any { it.vault?.contains('kv/reaxium_ci/driver_ws_dispatcher/TEST_PROD') }
-assert prod.calls.any { it.remote?.command?.contains('--env PROD --version 0.0.9 --location HOST --app') }
+assert prod.calls.any { it.remote?.command?.contains('--env PROD --version 0.0.9 --app') }
 assert !prod.calls.any { it.shell?.contains('bash ci_cd/build.sh') || it.shell?.contains('git push') }
 assert prod.calls.any { it.shell?.contains('git archive') && it.environment.DISPATCHER_PROJECT_DIR == '.' }
 

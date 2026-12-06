@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-client= environment= version= location=CLOUD_CONTAINER cloud_container= cloud_service= force=false mode=all
+client= environment= version= force=false mode=all
 while (($#)); do
   case "$1" in
     --client) client=${2:?}; shift 2 ;;
     --env) environment=${2:?}; shift 2 ;;
     --version) version=${2:?}; shift 2 ;;
-    --location) location=${2:?}; shift 2 ;;
-    --cloud-container) cloud_container=${2:?}; shift 2 ;;
-    --cloud-service) cloud_service=${2:?}; shift 2 ;;
     --force) force=true; shift ;;
     --all) mode=all; shift ;;
     --app) mode=app; shift ;;
@@ -20,10 +17,6 @@ done
 [[ "$client" =~ ^[A-Za-z0-9_]+$ ]] || { echo 'Invalid CLIENT' >&2; exit 1; }
 [[ "$environment" == DEV || "$environment" == PROD ]] || { echo 'ENVIRONMENT must be DEV or PROD' >&2; exit 1; }
 [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo 'Invalid image version' >&2; exit 1; }
-[[ "$location" == HOST || "$location" == CLOUD_CONTAINER ]] || { echo 'Invalid listener location' >&2; exit 1; }
-for identifier in "$cloud_container" "$cloud_service"; do
-  [[ -z "$identifier" || "$identifier" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo 'Invalid Cloud container/service identifier' >&2; exit 1; }
-done
 command -v flock >/dev/null
 command -v docker >/dev/null
 docker compose version >/dev/null
@@ -36,25 +29,10 @@ chmod 600 .deployment/candidate.env
 export COMPOSE_PROJECT_NAME="driver-ws-dispacher-${client,,}-${environment,,}"
 export DISPATCHER_IMAGE="reaxiumapps/driver-ws-dispacher:$version"
 export RUNTIME_ENV_FILE="$PWD/.deployment/candidate.env"
-export DISPATCHER_NETWORK_MODE=host
-export DISPATCHER_HTTP_BIND=127.0.0.1:8082 DISPATCHER_WS_BIND=127.0.0.1:8585
-
-if [[ "$location" == CLOUD_CONTAINER ]]; then
-  if [[ -n "$cloud_service" && -n "$cloud_container" ]]; then
-    echo 'Specify only one of --cloud-service or --cloud-container' >&2; exit 1
-  fi
-  if [[ -n "$cloud_service" ]]; then
-    cloud_container=$(docker ps --filter "label=com.docker.swarm.service.name=$cloud_service" --format '{{.ID}}')
-  fi
-  [[ -n "$cloud_container" && "$cloud_container" != *$'\n'* ]] || {
-    echo 'Identify exactly one running Cloud container on this host with --cloud-service or --cloud-container' >&2; exit 1;
-  }
-  [[ $(docker inspect --format '{{.State.Running}}' "$cloud_container") == true ]] || { echo 'Cloud container is not running' >&2; exit 1; }
-  cloud_id=$(docker inspect --format '{{.Id}}' "$cloud_container")
-  export DISPATCHER_NETWORK_MODE="container:$cloud_id"
-  # Use Cloud's existing network address and port mappings. No new ports added.
-  export DISPATCHER_HTTP_BIND=0.0.0.0:8082 DISPATCHER_WS_BIND=0.0.0.0:8585
-fi
+# Share the driver's existing attachable network; never publish internal ports.
+export DISPATCHER_NETWORK=my_reaxium_api_network
+export DISPATCHER_NETWORK_ALIAS="$COMPOSE_PROJECT_NAME"
+docker network inspect "$DISPATCHER_NETWORK" >/dev/null
 compose() { docker compose --project-directory "$PWD" -f ci_cd/compose.deploy.yaml "$@"; }
 # Compose 2.30+ is required for env_file format: raw. Validate before changes.
 compose config --quiet
@@ -70,7 +48,7 @@ fi
 if [[ "$mode" == app && -z "$existing" ]]; then
   echo 'APPLICATION_ONLY requires an existing dispatcher; use FULL_STACK for the first deployment' >&2; exit 1
 fi
-# Pull before stopping the old Rust container. Never stop PHP or change Cloud.
+# Pull before stopping the old Rust container. Leave other application services running.
 docker pull "$DISPATCHER_IMAGE"
 started=false
 recover() {
@@ -91,7 +69,7 @@ recover() {
     else
       # A failed first deployment must not keep contending for legacy ports.
       compose stop dispatcher >&2 || true
-      echo 'No previous Rust deployment exists. The old PHP service was not modified.' >&2
+      echo 'No previous Rust deployment exists. Other application services were not modified.' >&2
     fi
   fi
   exit "$result"
@@ -106,4 +84,4 @@ chmod 600 .deployment/runtime.env
 rm -f -- .deployment/candidate.env
 started=false
 compose ps
-echo "Dispatcher ready: $client $environment version $version ($location)"
+echo "Dispatcher ready: $client $environment version $version ($DISPATCHER_NETWORK)"

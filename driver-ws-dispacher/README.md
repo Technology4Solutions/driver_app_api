@@ -1,8 +1,13 @@
+> Jenkins deployment connects the Rust driver API and dispatcher through
+> `my_reaxium_api_network`, with Angular receiving events through the existing
+> reverse proxy URL. PHP is not required, and ZeroMQ is disabled in that deployment.
+> See [Jenkins deployment](ci_cd/README.md#shared-application-network).
+
 # driver-ws-dispacher
 
 Standalone Rust HTTP dispatcher and WAMP v1 WebSocket server, replacing
 ReaxiumCloud's `WebSocketPusher/dispatch` and Ratchet broadcaster together.
-The new HTTP path needs no PHP process. A legacy ZeroMQ input also accepts
+The new HTTP path needs no PHP process. An optional legacy ZeroMQ input also accepts
 messages from existing PHP publishers without changing their message format.
 
 ## Jenkins dev/prod deployment
@@ -74,8 +79,8 @@ Keep Basic authentication enabled. `DATABASE_URL` uses the same host, port,
 database and credentials as `driver_app_api/.env`. No MySQL grants are changed.
 Docker service-name URLs from the earlier bridge setup do not apply in host mode.
 Bridge-networked callers cannot reach these loopback listeners; local callers and
-a reverse proxy must use host networking or run directly on the host. A future
-Swarm deployment needs its own network configuration.
+a reverse proxy must use host networking or run directly on the host. The Jenkins deployment uses the shared private Docker network; see
+[deployment configuration](ci_cd/README.md#shared-application-network).
 
 ```sh
 curl --fail http://127.0.0.1:8082/ready

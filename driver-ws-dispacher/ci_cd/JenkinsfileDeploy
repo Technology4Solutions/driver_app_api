@@ -8,20 +8,11 @@ node {
     timeout(time: 45, unit: 'MINUTES') {
         def client = params.CLIENT?.trim()
         def target = params.ENVIRONMENT ?: 'DEV'
-        def location = params.LEGACY_LOCATION ?: 'CLOUD_CONTAINER'
-        def cloudService = params.CLOUD_SERVICE?.trim() ?: ''
-        def cloudContainer = params.CLOUD_CONTAINER?.trim() ?: ''
         def tag = params.IMAGE_VERSION?.trim() ?: 'LATEST'
         def deploymentType = params.DEPLOYMENT_TYPE ?: 'FULL_STACK'
         if (!(deploymentType in ['FULL_STACK', 'APPLICATION_ONLY', 'CLEAN_DEPLOYMENT'])) error('Invalid DEPLOYMENT_TYPE')
         if (!client || !(client ==~ /[A-Za-z0-9_]+/)) error('A valid CLIENT is required for deployment')
-        if (!(target in ['DEV', 'PROD']) || !(location in ['HOST', 'CLOUD_CONTAINER'])) error('Invalid deployment parameters')
-        for (identifier in [cloudService, cloudContainer]) {
-            if (identifier && !(identifier ==~ /[A-Za-z0-9][A-Za-z0-9_.-]*/)) error('Invalid Cloud identifier')
-        }
-        if (location == 'CLOUD_CONTAINER' && ((!cloudService && !cloudContainer) || (cloudService && cloudContainer))) {
-            error('Set exactly one CLOUD_SERVICE or CLOUD_CONTAINER for the running Cloud application')
-        }
+        if (!(target in ['DEV', 'PROD'])) error('Invalid ENVIRONMENT')
         def projectDir
         stage('Checkout') {
             checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
@@ -90,9 +81,7 @@ rm -f "$RUNTIME_FILE"
                                     sshCommand remote: remote, command: "cd '${directory}' && tar -xf dispatcher-deployment.tar && rm dispatcher-deployment.tar && mv .deployment/dispatcher-candidate.env .deployment/candidate.env && chmod 600 .deployment/candidate.env .deployment/registry/config.json"
                                 }
                                 def mode = deploymentType == 'APPLICATION_ONLY' ? '--app' : (deploymentType == 'CLEAN_DEPLOYMENT' ? '--clean' : '--all')
-                                def arguments = "--client ${client} --env ${target} --version ${tag} --location ${location} ${mode}"
-                                if (cloudService) arguments += " --cloud-service ${cloudService}"
-                                if (cloudContainer) arguments += " --cloud-container ${cloudContainer}"
+                                def arguments = "--client ${client} --env ${target} --version ${tag} ${mode}"
                                 if (params.FORCE_DEPLOYMENT) arguments += ' --force'
                                 stage('Deploy and verify') {
                                     sshCommand remote: remote, command: "cd '${directory}' && DOCKER_CONFIG='${directory}/.deployment/registry' bash ci_cd/deploy.sh ${arguments}"

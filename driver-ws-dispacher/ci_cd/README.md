@@ -103,8 +103,7 @@ This job never deploys or reads environment-specific database/SSH credentials.
 bumps VERSION. Enable **This project is parameterized** in the Jenkins job UI and
 create the parameters below. The deploy Jenkinsfiles intentionally do not call
 `properties`, so they do not overwrite UI-defined parameters. Also enable
-**Do not allow concurrent builds** in the job UI. Its parameters match the driver API, plus the listener-location
-settings needed for legacy PHP compatibility:
+**Do not allow concurrent builds** in the job UI. Its parameters match the driver API:
 
 | Parameter | Purpose |
 | --- | --- |
@@ -114,9 +113,6 @@ settings needed for legacy PHP compatibility:
 | `DEPLOYMENT_TYPE` | Choice Parameter: `FULL_STACK`, `APPLICATION_ONLY`, `CLEAN_DEPLOYMENT` |
 | `IMAGE_VERSION` | String Parameter, default `LATEST`; `LATEST` reads dispatcher VERSION from the selected branch; an explicit tag supports promotion/rollback |
 | `FORCE_DEPLOYMENT` | Boolean Parameter, default false; recreate an unchanged dispatcher image |
-| `LEGACY_LOCATION` | Choice Parameter: `CLOUD_CONTAINER`, `HOST` |
-| `CLOUD_SERVICE` | String Parameter, default empty; existing Cloud Swarm service name; use this or CLOUD_CONTAINER |
-| `CLOUD_CONTAINER` | String Parameter, default empty; alternatively, the existing Cloud Docker container name |
 
 FULL_STACK applies the dispatcher configuration and image, including first-time
 installation. APPLICATION_ONLY requires an existing dispatcher. CLEAN_DEPLOYMENT
@@ -129,65 +125,29 @@ using an explicit IMAGE_VERSION such as `0.1.1`. Avoid using LATEST when you nee
 to guarantee that production receives the exact version tested in DEV. Older
 explicit tags also support rollback.
 
-## Stop the old PHP process, keep Cloud running
+## Shared application network
 
-The old PHP WebSocket server and the remaining PHP application are different
-processes. You will stop the old WebSocket server; the remaining PHP HTTP
-controllers still publish to `127.0.0.1:5555`. That address must lead to Rust.
+Production uses the existing external, attachable Docker network
+`my_reaxium_api_network`, also used by the Rust driver API. No Cloud container
+name or PHP process is required. ZeroMQ is disabled in this deployment.
+The deployment checks that the network exists before replacing the dispatcher.
+The dispatcher runs as a single Compose container attached to that network.
 
-For the usual Cloud container deployment, select:
+For CLIENT=MARTIN_COUNTY and ENVIRONMENT=DEV, configure the Rust API with:
 
 ```text
-LEGACY_LOCATION = CLOUD_CONTAINER
-CLOUD_SERVICE = <existing Cloud Swarm service name>
+BROADCAST_ENABLED=true
+DEVICES_API_EXPORT_DEVICE_STATUS_URL=http://driver-ws-dispacher-martin_county-dev:8082/WebSocketPusher/dispatch
 ```
 
-For a non-Swarm container, leave `CLOUD_SERVICE` empty and set `CLOUD_CONTAINER`
-to its Docker name. Specify exactly one. The deployment script resolves one
-running local Cloud container and starts Rust using that container's network
-namespace. It does not share its filesystem or stop any Cloud process.
-
-This preserves:
-
-- PHP publishing to `127.0.0.1:5555`.
-- Cloud's existing WebSocket port mappings/proxy destination on port 8585.
-- WAMP protocol, business channels and event envelopes used by the dashboards.
-- The existing Cloud `/WebSocketPusher/dispatch` HTTP endpoint: it can keep routing
-  messages and pushing them through ZeroMQ to Rust. HTTP callers need not migrate
-  as part of the WebSocket replacement.
-
-Rust's HTTP listener uses Cloud's network address on port 8082 for optional direct
-internal calls. Its WebSocket listener uses Cloud's address on port 8585. ZeroMQ
-stays on loopback port 5555. The deployment adds **no published ports** and uses
-only Cloud's existing mappings; a mapping already published by Cloud remains
-published. The Rust container has no separate service-name network address in
-this mode.
-
-Before the initial cutover, test on spare ports in a separate environment. Then
-stop **only** Cloud's old Supervisor program `websocket`, for example:
-
-```sh
-docker exec <cloud-container> supervisorctl stop websocket
-```
-
-Run the dispatcher deployment after those listener ports are free. The pipeline
-never executes this stop command itself. Existing dashboard connections reconnect;
-events during the gap have no replay guarantee. If a first Rust deployment fails,
-the candidate is stopped and the old PHP program remains under your control;
-restart it manually if required.
-
-A Rust deployment sharing a Cloud container's network is tied to that container.
-After Cloud is recreated, stop/disable its old WebSocket program and deploy the
-Rust dispatcher again so it joins the new container. For a permanent replacement,
-disable the PHP program's auto-start in the Cloud deployment configuration and
-arrange for this job to run after Cloud redeployments. This repository does not
-modify Cloud's Supervisor or deployment configuration automatically.
-
-Use `LEGACY_LOCATION=HOST` only if the remaining PHP publishers also run on the
-host or use host networking. In that mode Rust binds HTTP `127.0.0.1:8082`,
-WebSocket `127.0.0.1:8585`, and ZeroMQ `127.0.0.1:5555`. An existing host-side
-reverse proxy must reach the loopback WebSocket listener. A normal bridge-networked
-PHP container cannot reach the host's loopback by using its own `127.0.0.1`.
+Set these values in the driver API configuration, with matching
+DISPATCHER_USERNAME and DISPATCHER_PASSWORD.
+Route the dashboard's existing public WebSocket URL through the reverse proxy
+to `driver-ws-dispacher-martin_county-dev:8585` on the same network, preserving
+`/sb_wss/` and WebSocket upgrade headers. Angular needs no change if its public
+URL stays the same. HTTP and WebSocket ports are not published on the host.
+Only the proxy exposes the WebSocket endpoint publicly. PROD uses the `-prod`
+alias. Use a network-reachable database hostname, not container loopback.
 
 ## Rollout and rollback
 
@@ -199,7 +159,7 @@ also requires the WebSocket and ZeroMQ listeners to bind successfully.
 If a Rust update fails, the script attempts to restore the previous Rust image
 and its saved runtime settings. A failed first deployment stops only the new
 Rust container. It never changes database grants, dashboard code, Cloud port
-mappings, or unrelated services. Keep one dispatcher process per Cloud instance;
+mappings, or unrelated services. Keep one dispatcher process per client/environment;
 the in-memory broadcast bus does not support load-balanced replicas.
 
 On the target, deployment files live under:
@@ -226,8 +186,7 @@ bash -n ci_cd/build.sh ci_cd/deploy.sh
 groovy ci_cd/test_jenkins.groovy ci_cd
 ```
 
-Deployment tests mock Docker and cover shared-network-namespace selection, host
-mode, pull failures, first-deploy failure handling, and image/config rollback.
+Deployment tests mock Docker and cover shared application networking, missing-network validation, pull failures, first-deploy failure handling, and image/config rollback.
 They do not deploy or stop actual services.
 
 The offline Groovy harness mocks Jenkins plugins and checks all four jobs
