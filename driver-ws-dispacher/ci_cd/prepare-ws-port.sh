@@ -56,7 +56,7 @@ if [[ -n "$legacy" ]]; then
   if [[ "$action" == --release ]]; then
     printf '%s\n' "$legacy" > "$state"
     echo 'Removing only its WebSocket mapping; Cloud task will restart, retaining its other ports.'
-    timeout 180s docker service update --update-order stop-first --update-parallelism 1 --detach=false --publish-rm 8585 "$legacy"
+    timeout 180s docker service update --update-order stop-first --update-parallelism 1 --detach=false --publish-rm target=8585,protocol=tcp,mode=host "$legacy"
     remaining=$(docker service inspect --format '{{range .Spec.EndpointSpec.Ports}}{{if eq .PublishedPort 8585}}{{.TargetPort}}/{{.Protocol}}/{{.PublishMode}}{{end}}{{end}}' "$legacy")
     if [[ -n "$remaining" ]]; then
       echo "Docker still reserves 8585 in the legacy service specification ($remaining); refusing to deploy Rust." >&2

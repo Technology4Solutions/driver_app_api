@@ -31,7 +31,7 @@ if args[:2] == ['service','ls']:
     sys.exit(0)
 if args[:2] == ['service','inspect']:
     if '.Spec.Name' not in args[args.index('--format')+1]:
-        if os.getenv('RETAIN_MAPPING'): print('8585/tcp/host')
+        if os.getenv('RETAIN_MAPPING') or not (root / 'released').exists(): print('8585/tcp/host')
         sys.exit(0)
     if owner in ('legacy','remote'): print('cloud_api|reaxiumapps/school_bus_backend_image:1.0|8585/tcp/host')
     elif owner == 'rust': print('driver-ws-dispacher-test-dev_dispatcher|reaxiumapps/driver-ws-dispacher:1.0|8585/tcp/host')
@@ -41,7 +41,7 @@ if args[0] == 'ps':
     if owner != 'remote': print('local-cloud-task')
     sys.exit(0)
 if args[:2] == ['service','update']:
-    if '--publish-rm' in args: (root / 'released').touch()
+    if '--publish-rm' in args and args[args.index('--publish-rm')+1] == 'target=8585,protocol=tcp,mode=host': (root / 'released').touch()
     if '--publish-add' in args: (root / 'restored').touch()
     sys.exit(0)
 sys.exit(8)
@@ -85,7 +85,7 @@ if os.environ.get('PORT_OWNER') == 'standalone': print('LISTEN 0 128 0.0.0.0:858
         result, calls = self.run_script('--release', 'legacy')
         self.assertEqual(result.returncode, 0, result.stderr)
         updates = [c for c in calls if c[:2] == ['service','update']]
-        self.assertEqual(updates, [['service','update','--update-order','stop-first','--update-parallelism','1','--detach=false','--publish-rm','8585','cloud_api']])
+        self.assertEqual(updates, [['service','update','--update-order','stop-first','--update-parallelism','1','--detach=false','--publish-rm','target=8585,protocol=tcp,mode=host','cloud_api']])
         self.assertEqual((self.root / '.deployment/legacy-ws-service').read_text(), 'cloud_api\n')
 
     def test_existing_rust_port_is_retained(self):
