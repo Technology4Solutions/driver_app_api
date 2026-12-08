@@ -6,3 +6,6 @@ target
 **/*.local.*
 
 .k6-web/
+
+# Dispatcher has its own image and local secrets.
+/driver-ws-dispacher

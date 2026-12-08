@@ -1,8 +1,12 @@
 // Same Vault / semantic-version workflow as reaxium-device-api develop.
 node {
     properties([disableConcurrentBuilds(), parameters([
+        string(name: 'BRANCH', defaultValue: 'develop', description: 'Source branch, e.g. develop or feature/example'),
         choice(name: 'BUILD_SIZE', choices: ['PATCH', 'MINOR', 'MAJOR'], description: 'Semantic version increment')
     ])])
+    def sourceBranch = params.BRANCH?.trim() ?: 'develop'
+    if (!(sourceBranch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/) || sourceBranch.contains('..')) error('Invalid BRANCH: enter a branch name such as develop or feature/example')
+    withEnv(["SOURCE_BRANCH=${sourceBranch}"]) { sh 'git check-ref-format --branch "$SOURCE_BRANCH"' }
     def bump = (params.BUILD_SIZE ?: 'PATCH').toLowerCase()
     if (!(bump in ['patch', 'minor', 'major'])) error('Invalid BUILD_SIZE')
     withVault(configuration: [vaultUrl: 'http://vault:8200', vaultCredentialId: 'vault-token', timeout: 60], vaultSecrets: [
@@ -10,7 +14,7 @@ node {
         [path: 'kv/jenkins/HUB_DOCKER', engineVersion: 2, secretValues: [
             [envVar: 'DOCKER_USERNAME', vaultKey: 'username'], [envVar: 'DOCKER_PASSWORD', vaultKey: 'password']]]
     ]) {
-        withEnv(["BUILD_INCREMENT=${bump}", "REPOSITORY_URL=${env.REPOSITORY_URL ?: 'https://github.com/Technology4Solutions/driver_app_api.git'}",
+        withEnv(["SOURCE_BRANCH=${sourceBranch}", "BUILD_INCREMENT=${bump}", "REPOSITORY_URL=${env.REPOSITORY_URL ?: 'https://github.com/Technology4Solutions/driver_app_api.git'}",
                  "GIT_ASKPASS=${pwd(tmp: true)}/git-askpass", 'GIT_TERMINAL_PROMPT=0', "DOCKER_CONFIG=${pwd(tmp: true)}/docker-auth"]) {
             try {
                 writeFile file: env.GIT_ASKPASS, text: '''#!/bin/sh
@@ -20,7 +24,7 @@ case "$1" in *Username*) printf '%s\\n' 'x-access-token' ;; *) printf '%s\\n' "$
                 stage('Repository Setup') {
                     dir('source') {
                         deleteDir()
-                        sh 'git clone --branch develop --single-branch "$REPOSITORY_URL" .'
+                        sh 'git clone --branch "$SOURCE_BRANCH" --single-branch "$REPOSITORY_URL" .'
                     }
                 }
                 stage('Docker Authentication') {
@@ -39,7 +43,7 @@ git config user.name reaxiumapps
 git config user.email reaxiumapps@t4ss.com
 git add VERSION
 git commit -m "Build ($BUILD_INCREMENT): bump version to $(cat VERSION) [skip ci]"
-git push origin HEAD:develop
+git push origin "HEAD:$SOURCE_BRANCH"
 '''
                     }
                     currentBuild.displayName = "driver_app_api ${readFile('VERSION').trim()}"

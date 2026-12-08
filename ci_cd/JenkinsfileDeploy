@@ -1,12 +1,10 @@
 // Same deployment parameters and Vault SSH/machine credentials as Java develop.
 node {
-    properties([disableConcurrentBuilds(), parameters([
-        string(name: 'CLIENT', defaultValue: '', description: 'Client identifier, e.g. MARTIN_COUNTY'),
-        choice(name: 'ENVIRONMENT', choices: ['DEV', 'PROD'], description: 'Target environment'),
-        choice(name: 'DEPLOYMENT_TYPE', choices: ['FULL_STACK', 'APPLICATION_ONLY', 'CLEAN_DEPLOYMENT'], description: 'Deployment scope'),
-        string(name: 'IMAGE_VERSION', defaultValue: 'LATEST', description: 'LATEST uses VERSION; explicit tags support rollback'),
-        booleanParam(name: 'FORCE_DEPLOYMENT', defaultValue: false, description: 'Force API task recreation')
-    ])])
+    // Deployment parameters are managed in the Jenkins job UI.
+    // Do not call properties(parameters(...)): it would replace UI choices.
+    def sourceBranch = params.BRANCH?.trim() ?: 'develop'
+    if (!(sourceBranch ==~ /[A-Za-z0-9][A-Za-z0-9._\/-]*/) || sourceBranch.contains('..')) error('Invalid BRANCH: enter a branch name such as develop or feature/example')
+    withEnv(["SOURCE_BRANCH=${sourceBranch}"]) { sh 'git check-ref-format --branch "$SOURCE_BRANCH"' }
     def client = params.CLIENT
     def target = params.ENVIRONMENT
     def type = params.DEPLOYMENT_TYPE
@@ -16,8 +14,7 @@ node {
     if (!(type in ['FULL_STACK', 'APPLICATION_ONLY', 'CLEAN_DEPLOYMENT'])) error('Invalid DEPLOYMENT_TYPE')
     if (version && version != 'LATEST' && !(version ==~ /[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}/)) error('Invalid IMAGE_VERSION')
     stage('Repository Setup') {
-        checkout scm
-        checkout([$class: 'GitSCM', branches: [[name: '*/develop']], userRemoteConfigs: scm.userRemoteConfigs])
+        checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch}"]], userRemoteConfigs: scm.userRemoteConfigs])
         // Ship every tracked file from the selected commit, including test helpers and configuration.
         sh 'git archive --format=tar -o deployment.tar HEAD'
     }
