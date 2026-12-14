@@ -2030,3 +2030,19 @@ runtime parameter alone. The dispatcher Jenkinsfiles are currently on
 merged into develop, and use that plain branch name as the dispatcher BRANCH
 parameter. Push the modified Jenkinsfiles before expecting the new parameter to
 appear. See the dispatcher [job setup](driver-ws-dispacher/ci_cd/README.md).
+
+
+### Password recovery before login (AUT-19)
+
+`POST /RecoveryPassword/sendEmailRecoverPass` and its `/school_bus_cloud` alias
+accept the existing shared API Basic credentials before a driver session exists.
+Vault keys are `REAXIUM_API_USER` / `REAXIUM_API_PASSWORD`; the existing
+`REAXIUM_API_BASIC_AUTH_USERNAME` / `REAXIUM_API_BASIC_AUTH_PASSWORD` names are
+also accepted. `REAXIUM_API_PASSWORD_PREVIOUS` supports rotation. The deployment
+entrypoint exports these keys, and local Compose forwards them from `.env`.
+Incorrect Basic credentials return HTTP 403 with the existing `Invalid Authentication`
+JSON envelope. Missing authentication or invalid Bearer tokens return HTTP 401. Existing Bearer/session
+validation remains available on these endpoints. Basic authentication is not
+accepted on driver login, token issuance, or other protected endpoints.
+This exception requests the existing recovery email; it does not issue a driver
+token or authorize a password change without the existing recovery link.

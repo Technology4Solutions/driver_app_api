@@ -68,7 +68,7 @@ pub(crate) fn response(status: StatusCode, body: Value) -> Response {
 }
 pub(crate) fn failure(status: StatusCode) -> Response {
     let message = match status {
-        StatusCode::UNAUTHORIZED => "Invalid Authentication",
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => "Invalid Authentication",
         StatusCode::BAD_REQUEST => "Invalid request",
         StatusCode::PAYLOAD_TOO_LARGE => "Request body too large",
         _ => "Authentication unavailable",

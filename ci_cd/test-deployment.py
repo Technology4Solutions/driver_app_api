@@ -17,6 +17,15 @@ spec.loader.exec_module(module)
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_recovery_basic_credentials_exported_from_vault(self):
+        values = dict(REAXIUM_API_USER='test-api', REAXIUM_API_PASSWORD='test-secret',
+                      REAXIUM_API_PASSWORD_PREVIOUS='previous',
+                      REAXIUM_API_BASIC_AUTH_USERNAME='alias-api',
+                      REAXIUM_API_BASIC_AUTH_PASSWORD='alias-secret')
+        result = module.configuration({'ENVIRONMENT': 'DEV'}, dict(self.bundle(), **values), 'api')
+        for name, value in values.items():
+            self.assertEqual(result[name], value)
+
     def test_database_pool_defaults_and_overrides(self):
         result = module.configuration({'ENVIRONMENT': 'DEV'}, self.bundle(), 'api')
         self.assertEqual(result['DB_MAX_CONNECTIONS'], '5')

@@ -32,7 +32,7 @@ pub mod user_access;
 pub mod user_creation;
 pub mod user_photo;
 
-use axum::{middleware, routing::get, Router};
+use axum::{middleware, routing::get, Extension, Router};
 use telemetry::Metrics;
 use tower_http::trace::TraceLayer;
 
@@ -390,6 +390,7 @@ pub fn router(metrics: Metrics) -> Router {
             axum::routing::post(auth_sessions::refresh),
         )
         .layer(middleware::from_fn_with_state(metrics, telemetry::observe))
+        .layer(Extension(password_recovery::RecoveryCredentials::from_env()))
         .layer(TraceLayer::new_for_http())
 }
 
