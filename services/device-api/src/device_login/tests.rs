@@ -23,6 +23,21 @@ async fn validation_on_both_aliases() {
                 json!(3),
                 "Missing parameter: username",
             ),
+            (
+                r#"{"ReaxiumParameters":{"UserAccess":{"access_type_id":3,"device_serial":"DEVICE"}}}"#,
+                json!(3),
+                "Missing parameter: card_code",
+            ),
+            (
+                r#"{"ReaxiumParameters":{"UserAccess":{"access_type_id":4,"device_serial":"DEVICE"}}}"#,
+                json!(3),
+                "Missing parameter: document_id",
+            ),
+            (
+                r#"{"ReaxiumParameters":{"UserAccess":{"access_type_id":99,"device_serial":"DEVICE"}}}"#,
+                json!(3),
+                "Invalid access type id 99",
+            ),
         ] {
             let app = Router::new()
                 .route(path, post(validate))
@@ -40,7 +55,7 @@ async fn validation_on_both_aliases() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(res.status(), 200);
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
             let value: Value =
                 serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes())
                     .unwrap();
@@ -60,9 +75,15 @@ async fn mysql_password_rfid_document_roles_scope_and_nested_response() {
         .unwrap();
     let hash = bcrypt::hash("correct-password", 4).unwrap();
     sqlx::query("INSERT INTO user_access_data(user_id,access_type_id,status_id,user_login_name,user_hash_password,rfid_code,document_id) VALUES(10,99,0,'driver',?,'CARD','DOC'),(11,1,1,'admin',?,'ADMIN-CARD','ADMIN-DOC'),(12,3,1,NULL,NULL,'STUDENT-CARD',NULL),(999,3,1,NULL,NULL,'ORPHAN-CARD',NULL)").bind(&hash).bind(&hash).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE user_access_data SET invitation_code=? WHERE user_id=10")
+        .bind("Invitation-café-£")
+        .execute(&pool)
+        .await
+        .unwrap();
     let password = json!({"access_type_id":1,"device_serial":"DEVICE","username":"driver","password":"correct-password"});
     let user = access(&pool, &password).await.unwrap();
     assert_eq!(user["user_id"], 10);
+    assert_eq!(user["credentials"]["invitation_code"], "Invitation-café-£");
     assert_eq!(user["status_id"], 2);
     assert_eq!(user["user_type"]["user_type_id"], 4);
     assert_eq!(user["business"]["business_name"], "County");
@@ -135,7 +156,7 @@ async fn mysql_password_rfid_document_roles_scope_and_nested_response() {
         ),
         (
             json!({"access_type_id":3,"device_serial":"MISSING","card_code":"CARD"}),
-            OFFSET,
+            "Invalid Access, device not found",
         ),
         (
             json!({"access_type_id":3,"device_serial":"DEVICE","card_code":"ORPHAN-CARD"}),
@@ -143,7 +164,7 @@ async fn mysql_password_rfid_document_roles_scope_and_nested_response() {
         ),
         (
             json!({"access_type_id":2,"device_serial":"DEVICE"}),
-            "Undefined variable $userByCredentials",
+            "Unsupported access type id 2",
         ),
         (
             json!({"access_type_id":99,"device_serial":"DEVICE"}),
@@ -154,7 +175,16 @@ async fn mysql_password_rfid_document_roles_scope_and_nested_response() {
             "Invalid access type id 1.5",
         ),
     ] {
-        assert_eq!(access(&pool, &p).await.unwrap_err().to_string(), message);
+        let error = access(&pool, &p).await.unwrap_err();
+        assert_eq!(error.to_string(), message);
+        let expected = if [2, 99].contains(&integer(&p["access_type_id"]))
+            || p["access_type_id"] == json!(1.5)
+        {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(access_response(Err(error)).0, expected);
     }
     // Document access rejects non-drivers even when another role is allowed by RFID.
     assert_eq!(
@@ -172,4 +202,73 @@ async fn mysql_password_rfid_document_roles_scope_and_nested_response() {
         .await
         .unwrap();
     assert_eq!(count, 4);
+}
+
+#[test]
+fn access_http_statuses_and_error_bodies() {
+    for message in [
+        "No user found by rfid code",
+        "No user found by document id",
+        "Insufficient Privileges",
+        "Invalid Access, there is no business relation between the device and the user",
+    ] {
+        let (status, Json(body)) = access_response(Err(failure(StatusCode::FORBIDDEN, message)));
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, reply(json!(3), message, json!([])));
+    }
+    let (status, Json(body)) = access_response(Err(sqlx::Error::PoolClosed.into()));
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, reply(json!(3), "Internal server error", json!([])));
+    let user = json!({"user_id":10});
+    let (status, Json(body)) = access_response(Ok(user.clone()));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        reply(json!(0), "SUCCESSFUL REQUEST", json!([{"user":user}]))
+    );
+}
+
+#[tokio::test]
+async fn database_failure_returns_http_500_on_both_aliases() {
+    use axum::{body::Body, http::Request, routing::post, Router};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
+        .unwrap();
+    pool.close().await;
+    for path in [
+        "/UserAccess/validateAccessInDevice",
+        "/school_bus_cloud/UserAccess/validateAccessInDevice",
+    ] {
+        let app = Router::new()
+            .route(path, post(validate))
+            .layer(Extension(pool.clone()))
+            .layer(Extension(crate::auth_sessions::Identity {
+                user_id: 42,
+                session_id: "test".into(),
+            }));
+        for params in [
+            json!({"access_type_id":3,"device_serial":"DEVICE","card_code":"CARD"}),
+            json!({"access_type_id":4,"device_serial":"DEVICE","document_id":"DOC"}),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"ReaxiumParameters":{"UserAccess":params}}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let value: Value =
+                serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes())
+                    .unwrap();
+            assert_eq!(value, reply(json!(3), "Internal server error", json!([])));
+        }
+    }
 }

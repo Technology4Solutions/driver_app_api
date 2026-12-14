@@ -1,6 +1,6 @@
 CREATE TABLE users(user_id BIGINT PRIMARY KEY,user_type_id INT,business_id BIGINT,status_id INT,first_name TEXT,first_last_name TEXT,birthdate DATE);
 INSERT INTO users VALUES(10,4,500,2,'Driver','Test','1980-01-01'),(11,5,500,1,'Admin','Test',NULL),(12,2,500,1,'Student','Test',NULL),(13,4,468,1,'Other','Business',NULL),(20,3,500,1,'Guardian','Test',NULL);
-CREATE TABLE user_access_data(user_access_data_id BIGINT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT,access_type_id INT,status_id INT,user_login_name VARCHAR(100),user_hash_password VARCHAR(100),rfid_code VARCHAR(100),document_id VARCHAR(100));
+CREATE TABLE user_access_data(user_access_data_id BIGINT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT,access_type_id INT,status_id INT,user_login_name VARCHAR(100),user_hash_password VARCHAR(100),rfid_code VARCHAR(100),document_id VARCHAR(100),invitation_code VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin NULL);
 CREATE TABLE status(status_id INT PRIMARY KEY,status_name TEXT);
 INSERT INTO status VALUES(1,'Active'),(2,'Inactive');
 CREATE TABLE user_type(user_type_id INT PRIMARY KEY,user_type_name TEXT);

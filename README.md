@@ -1914,11 +1914,13 @@ Cloud is not changed by adding this route.
 
 Send ReaxiumParameters.UserAccess with access_type_id and device_serial. Type 1
 requires username/password and uses bcrypt password verification; type 3 requires
-card_code; type 4 requires document_id and loads only driver users. Type 2 retains
-Cloud's unimplemented biometric error. Unknown types return Invalid access type id.
-The initial shared validation response is preserved; credential-specific validation
-and lookup exceptions are code 3/object [], HTTP 200. Missing users/devices can yield
-Cloud's null-offset error rather than the unreachable intended messages.
+card_code; type 4 requires document_id and loads only driver users. Unsupported
+biometric access (type 2), unknown types, malformed JSON, and missing fields return
+HTTP 400. Unknown credentials, incorrect passwords, disallowed roles, missing
+users/devices, and device business restrictions return HTTP 403. Access failures
+preserve code 3/object []; missing devices report `Invalid Access, device not found`.
+Unexpected server/database failures return HTTP 500 with code 3/object [] and a
+generic `Internal server error` message. Both URL aliases use these HTTP statuses.
 
 Credential queries select the first matching record without access-type or status
 filters. User/device active status is not checked. Allowed roles are 1,4,5,7,8,9,10,13.
@@ -1933,6 +1935,9 @@ status, user_type, business, phone_numbers and address (with _joinData), stakeho
 helper results and credentials. Document mode omits phones, addresses and stakeholder
 helper results. The credentials record is returned as in Cloud, including its legacy
 fields; credential payloads are not logged. Driver API auth failures retain HTTP 401.
+Legacy text columns with binary collations (for example invitation_code using
+latin1_bin) decode as UTF-8 text using the connection result character set,
+including non-ASCII text; NULL remains null. No schema/collation migration is needed.
 Tests use bcrypt hashes; other PHP password-hash algorithms and exact Cake ORM
 serialization for production schema variants are not verified.
 

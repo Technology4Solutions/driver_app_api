@@ -39,7 +39,13 @@ pub(crate) fn object(row: MySqlRow) -> Result<Value, Error> {
                     .format("%H:%M:%S")
                     .to_string()),
                 "JSON" => row.try_get::<Value, _>(i)?,
-                _ => json!(row.try_get::<String, _>(i)?),
+                // MySQL sets BINARY for text with binary collations (e.g.
+                // latin1_bin). SQLx's String compatibility check rejects that
+                // flag even though character_set_results transcodes text to
+                // the connection's UTF-8. Skip only the type compatibility
+                // check; String decoding still validates UTF-8 and fails on
+                // genuinely invalid binary data rather than corrupting it.
+                _ => json!(row.try_get_unchecked::<String, _>(i)?),
             }
         };
         // Manually joined aliases in Cake 4 are nested under their SQL alias,
@@ -270,6 +276,35 @@ async fn seating(pool: &MySqlPool, bus: &Value) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable DEVICE_SYNC_TEST_DATABASE_URL schema"]
+    async fn latin1_binary_collation_decodes_as_text_and_preserves_null() {
+        let pool = MySqlPool::connect(&std::env::var("DEVICE_SYNC_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query("CREATE TEMPORARY TABLE sync_binary_text_fixture (invitation_code VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin NULL)")
+            .execute(&mut *connection).await.unwrap();
+        sqlx::query("INSERT INTO sync_binary_text_fixture VALUES (?), (NULL)")
+            .bind("Invitation-café-£")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let rows =
+            sqlx::query("SELECT * FROM sync_binary_text_fixture ORDER BY invitation_code IS NULL")
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap();
+        let decoded: Vec<Value> = rows.into_iter().map(|row| object(row).unwrap()).collect();
+        assert_eq!(
+            decoded,
+            vec![
+                json!({"invitation_code":"Invitation-café-£"}),
+                json!({"invitation_code":null})
+            ]
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires a dedicated disposable DEVICE_SYNC_TEST_DATABASE_URL schema"]
