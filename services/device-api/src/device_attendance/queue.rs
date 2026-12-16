@@ -128,6 +128,7 @@ async fn connect(config: &Config) -> Result<Session, Error> {
             FieldTable::default(),
         )
         .await?;
+    crate::queue_recovery::declare(&channel, &config.queue).await?;
     let publisher = connection.create_channel().await?;
     publisher
         .confirm_select(ConfirmSelectOptions::default())
@@ -186,8 +187,7 @@ async fn run(
                                 let _ = delivery.ack(BasicAckOptions::default()).await;
                             }
                             Err(error) => {
-                                tracing::error!(%error, "Error saving device attendance record; rejecting without requeue");
-                                let _ = delivery.nack(BasicNackOptions { multiple: false, requeue: false }).await;
+                                crate::queue_recovery::recover(&session.channel, &publisher.config.queue, &delivery, &error.to_string(), false).await;
                             }
                         }
                     }

@@ -3,7 +3,7 @@ use super::{broadcast, cache::Cache, model, repository};
 use crate::device_status::http_broadcast::Broadcaster;
 use futures_util::StreamExt;
 use lapin::{
-    options::*, publisher_confirm::Confirmation, types::{FieldTable, AMQPValue}, BasicProperties, Channel,
+    options::*, publisher_confirm::Confirmation, types::FieldTable, BasicProperties, Channel,
     Connection, ConnectionProperties, Consumer, ExchangeKind,
 };
 use serde_json::Value;
@@ -134,6 +134,7 @@ async fn connect(config: &Config) -> Result<Session, Error> {
             FieldTable::default(),
         )
         .await?;
+    crate::queue_recovery::declare(&channel, &config.queue).await?;
     let publisher = connection.create_channel().await?;
     publisher
         .confirm_select(ConfirmSelectOptions::default())
@@ -168,13 +169,6 @@ pub async fn start(pool: MySqlPool, config: Config) -> Result<(Publisher, Worker
     Ok((publisher, Worker { stop, task }))
 }
 
-fn retry_count(properties: &BasicProperties) -> u32 {
-    properties.headers().as_ref().and_then(|h| h.inner().get("x-retry-count")).and_then(|v| match v {
-        AMQPValue::LongInt(n) if *n >= 0 => Some(*n as u32),
-        AMQPValue::LongLongInt(n) if *n >= 0 => Some((*n).min(u32::MAX as i64) as u32),
-        _ => None,
-    }).unwrap_or(0)
-}
 fn integrity_error(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(db)) if db.code().is_some_and(|code| (code.starts_with("23") || code.starts_with("22")) || matches!(code.as_ref(), "1062" | "1452" | "1048" | "1406")))
 }
@@ -227,39 +221,13 @@ async fn run(
                                 let _ = delivery.ack(BasicAckOptions::default()).await;
                             }
                             Err(error) => {
-                                if integrity_error(error.as_ref()) {
-                                    tracing::warn!(%error,"bulk access integrity/duplicate failure; rejecting without retry");
-                                    let _ = delivery.nack(BasicNackOptions {multiple:false,requeue:false}).await;
-                                    continue;
-                                }
-                                let retry = retry_count(&delivery.properties);
-                                if retry < 3 {
-                                    let mut headers = delivery.properties.headers().clone().unwrap_or_default();
-                                    headers.insert("x-retry-count".into(), AMQPValue::LongInt((retry+1) as i32));
-                                    let properties = delivery.properties.clone().with_headers(headers);
-                                    match publisher.send("", &publisher.config.queue, &delivery.data, properties).await {
-                                        Ok(()) => {
-                                            tracing::warn!(retry=retry+1,%error,"bulk access retry published");
-                                            let _ = delivery.ack(BasicAckOptions::default()).await;
-                                        }
-                                        Err(publish_error) => {
-                                            tracing::error!(%publish_error,"bulk access retry publish failed; preserving original message");
-                                            let _ = delivery.nack(BasicNackOptions {multiple:false,requeue:true}).await;
-                                            tokio::time::sleep(Duration::from_millis(250)).await;
-                                        }
-                                    }
-                                } else {
-                                    tracing::error!(%error,retries=retry,"bulk access retries exhausted; saving error record");
+                                if crate::queue_recovery::retry_count(&delivery.properties) >= 3 {
                                     let body = String::from_utf8_lossy(&delivery.data);
-                                    match repository::record_failure(&pool, &body, &error.to_string()).await {
-                                        Ok(()) => {let _ = delivery.ack(BasicAckOptions::default()).await;}
-                                        Err(log_error) => {
-                                            tracing::error!(%log_error,"bulk error-record write failed; preserving original message");
-                                            let _ = delivery.nack(BasicNackOptions {multiple:false,requeue:true}).await;
-                                            tokio::time::sleep(Duration::from_secs(1)).await;
-                                        }
+                                    if let Err(log_error) = repository::record_failure(&pool, &body, &error.to_string()).await {
+                                        tracing::error!(%log_error, "bulk error-record write failed; retaining payload in failed queue");
                                     }
                                 }
+                                crate::queue_recovery::recover(&session.channel, &publisher.config.queue, &delivery, &error.to_string(), integrity_error(error.as_ref())).await;
                             }
                         }
                     }

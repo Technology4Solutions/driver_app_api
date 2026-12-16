@@ -27,6 +27,30 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
     {
         return auth_sessions::failure(StatusCode::UNAUTHORIZED);
     }
+    // Only the password-recovery email request accepts the shared API login.
+    // This never creates a driver identity or opens other protected endpoints.
+    if crate::password_recovery::is_recovery_path(request.uri().path()) {
+        let basic = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Basic "))
+            });
+        if basic {
+            let accepted = request
+                .extensions()
+                .get::<crate::password_recovery::RecoveryCredentials>()
+                .is_some_and(|credentials| credentials.accepts(request.headers()));
+            return if accepted {
+                next.run(request).await
+            } else {
+                auth_sessions::failure(StatusCode::FORBIDDEN)
+            };
+        }
+    }
     let Some(config) = request.extensions().get::<Arc<Config>>().cloned() else {
         return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
     };

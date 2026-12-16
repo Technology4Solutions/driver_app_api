@@ -103,7 +103,7 @@ updates, and worker failures are reported in logs rather than in the already-com
 The durable topic exchange `devicesAPIExchange` is bound to durable queue `devicesAPIQueue`
 with `reaxium.devices.api.#`, matching Java. Each process has one consumer, prefetch 1,
 and manual acknowledgements. Filtered updates and unknown devices are acknowledged;
-processing errors are rejected without requeue. Saved messages are acknowledged before
+processing errors retry up to three times, then remain in durable `<queue>.failed` queues. Saved messages are acknowledged before
 asynchronous HTTP broadcasting; broadcast failures are logged and do not retry telemetry.
 Dispatcher acceptance requires both a successful HTTP status and JSON with
 `ReaxiumResponse.code = 0`. Invalid JSON, missing/nonzero codes and transport errors
@@ -115,7 +115,8 @@ outage fails instead of reporting success. Shutdown drains in-flight work within
 Redis uses Java's `device:last_status_date:<imei>` key, the same date string, and a 24-hour TTL.
 Updates with older/equal timestamps or less than 15 seconds since the last accepted update
 are discarded. `DEVICE_STATUS_MIN_UPDATE_INTERVAL_SECONDS` overrides the interval.
-Like Java, this cache advances before persistence and fails open when Redis is unavailable.
+The filter watermark advances after database persistence so failed writes remain retryable.
+Filtering fails open when Redis is unavailable.
 The Java status receiver does not pass coordinates to its filter, so this worker also uses
 only timestamps. Rust performs the Redis check/update atomically across Rust replicas.
 
@@ -186,7 +187,7 @@ TEST_REDIS_URL='redis://127.0.0.1:6379/' \
 ```
 
 The test verifies the database name before resetting fixture tables. It checks queue consumption,
-filtering/TTL, activity updates/deletion, `last_sync`, rollback, poison-message rejection, HTTP
+filtering/TTL, activity updates/deletion, `last_sync`, rollback, poison-message recovery, HTTP
 broadcast content/authentication, broadcast failure without requeue, restart with pending messages,
 and disabled broadcasting. CI provisions all three services. Never use application services for tests.
 
@@ -876,9 +877,9 @@ per process, and prefetch 1. Override with `DEVICE_ATTENDANCE_EXCHANGE`,
 `RABBITMQ_URL`. These environment variables are optional. Startup requires this
 queue connection. Sharing the Java queue creates competing consumers.
 
-The worker acknowledges successful inserts and logs/rejects failed events without
-requeue. It reconnects after broker outages and drains on shutdown within 15 seconds.
-Publisher confirmations and explicit rejection follow the existing Rust status
+The worker acknowledges successful inserts. Failed events retry up to three times,
+then remain in durable `<queue>.failed` queues. It reconnects after broker outages and drains on shutdown within 15 seconds.
+Publisher confirmations and recovery follow the Rust status
 worker conventions. The table must already exist; no schema migration is applied.
 
 `cargo test --workspace` checks payload compatibility, authentication and error
@@ -920,8 +921,9 @@ Override via `TRAFFIC_ATTENDANCE_QUEUE`, `TRAFFIC_ATTENDANCE_EXCHANGE`, and
 `TRAFFIC_ATTENDANCE_ROUTING_KEY`; connection uses `RABBITMQ_URL`. Compose and Vault
 support these settings. Sharing the Java queue creates competing consumers.
 
-One worker per process consumes with prefetch 1, acknowledges inserts, rejects/logs
-failures without requeue, reconnects after outages, and drains on shutdown within
+One worker per process consumes with prefetch 1, acknowledges inserts, retries
+failures up to three times, then retains them in durable `<queue>.failed` queues.
+It reconnects after outages and drains on shutdown within
 15 seconds. Startup requires RabbitMQ; the table must already exist. Successful
 inserts log the saved ID, user ID and trace ID. Verify the submitted trace in the
 API's configured database:
@@ -1011,14 +1013,37 @@ the status worker's configuration. Missing enrichment or HTTP failures are logge
 without retrying committed traffic. No Crisis/Vision call or direct parent
 notification is added. HTTP queue acceptance is not a database or broadcast result.
 
-Constraint/duplicate failures are rejected without retry. Other failures republish
-persistent messages with `x-retry-count` up to three retries. Exhausted messages
-are saved in `messages` with topic `DEVICE_ACCESS`, status `ERROR`, the source
-payload, device ID, and error text before acknowledgement. Audit names use
-`Reaxium Admin`, as in Java's background worker. Rust stores error text rather than
-a JVM stack trace. If retry publication or error-record insertion fails, Rust
-preserves the original message rather than silently discarding it. Existing
-`traffic` and `messages` tables must be installed; no migration is applied.
+All four asynchronous workers retain failed payloads. Status and attendance failures,
+and non-integrity access failures, retry up to three times with a one-second delay
+and a persistent `x-retry-count` header. Access constraint/duplicate failures go
+directly to the failed queue. Exhausted access messages also attempt to save the
+existing `messages` error record with topic `DEVICE_ACCESS` and status `ERROR`.
+
+Each source queue has a separate durable `<queue>.failed` queue, declared without
+changing existing source queue arguments. Originals are acknowledged only after
+RabbitMQ confirms a persistent, routed retry or failed-queue copy. If recovery
+publication fails, the original is requeued. Failed queues have no automatic
+consumer or expiry: monitor their depth, repair the underlying cause, then replay
+reviewed messages to the source queue through the default exchange, resetting
+`x-retry-count`. No database migration or Android change is required.
+
+Delivery remains at least once: a crash or lost acknowledgement after commit can
+cause redelivery. This change does not add database idempotency or reinterpret
+`trace_id` as a unique event ID. Check database state before replaying parked events
+to avoid duplicate records. HTTP code 0 continues to mean broker acceptance,
+not database persistence.
+
+Queue recovery regression tests (use disposable RabbitMQ and Redis):
+
+```sh
+TEST_RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5672/%2f \
+TEST_REDIS_URL=redis://127.0.0.1:6379/ \
+cargo test --locked --lib -- --include-ignored queue_recovery device_status::filter
+```
+
+Parked messages retain their signed authorization context. Replaying an expired
+or revoked context cannot bypass authorization; resubmit through the authenticated
+API with a valid authorized session after reviewing database state.
 
 Regular tests verify envelopes, aliases, authentication and Java-compatible scalar
 conversion. An ignored integration test verifies queueing, missing-credential
@@ -2030,3 +2055,19 @@ runtime parameter alone. The dispatcher Jenkinsfiles are currently on
 merged into develop, and use that plain branch name as the dispatcher BRANCH
 parameter. Push the modified Jenkinsfiles before expecting the new parameter to
 appear. See the dispatcher [job setup](driver-ws-dispacher/ci_cd/README.md).
+
+
+### Password recovery before login (AUT-19)
+
+`POST /RecoveryPassword/sendEmailRecoverPass` and its `/school_bus_cloud` alias
+accept the existing shared API Basic credentials before a driver session exists.
+Vault keys are `REAXIUM_API_USER` / `REAXIUM_API_PASSWORD`; the existing
+`REAXIUM_API_BASIC_AUTH_USERNAME` / `REAXIUM_API_BASIC_AUTH_PASSWORD` names are
+also accepted. `REAXIUM_API_PASSWORD_PREVIOUS` supports rotation. The deployment
+entrypoint exports these keys, and local Compose forwards them from `.env`.
+Incorrect Basic credentials return HTTP 403 with the existing `Invalid Authentication`
+JSON envelope. Missing authentication or invalid Bearer tokens return HTTP 401. Existing Bearer/session
+validation remains available on these endpoints. Basic authentication is not
+accepted on driver login, token issuance, or other protected endpoints.
+This exception requests the existing recovery email; it does not issue a driver
+token or authorize a password change without the existing recovery link.

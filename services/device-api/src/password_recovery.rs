@@ -5,6 +5,9 @@ use crate::student_assignments::integer;
 use axum::{body::Bytes, extract::rejection::BytesRejection, Extension, Json};
 use serde_json::{json, Value};
 use sqlx::MySqlPool;
+mod prelogin_auth;
+pub(crate) use prelogin_auth::is_recovery_path;
+pub(crate) use prelogin_auth::RecoveryCredentials;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone, Default)]
 struct MailConfig {
@@ -37,7 +40,6 @@ fn request(body: &Value) -> Result<&Value, Value> {
     })
 }
 pub async fn send(
-    _identity: Extension<crate::auth_sessions::Identity>,
     Extension(pool): Extension<MySqlPool>,
     body: Result<Bytes, BytesRejection>,
 ) -> Json<Value> {
