@@ -1,3 +1,4 @@
+mod queue_recovery;
 mod access_control;
 pub mod biometric;
 pub mod auth;

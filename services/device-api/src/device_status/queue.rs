@@ -137,6 +137,7 @@ async fn connect(config: &Config) -> Result<Session, Error> {
             FieldTable::default(),
         )
         .await?;
+    crate::queue_recovery::declare(&channel, &config.queue).await?;
     let publisher = connection.create_channel().await?;
     publisher
         .confirm_select(ConfirmSelectOptions::default())
@@ -199,10 +200,18 @@ async fn process(
         tracing::warn!(imei = %request.device_imei, "status device not found");
         return Ok(None);
     };
+    filter.committed(&request).await;
     if !broadcaster.enabled {
         return Ok(None);
     }
-    Ok(Some(super::http_broadcast::payload(pool, device_id).await?))
+    // Persistence succeeded. Enrichment failures must not retry committed telemetry.
+    match super::http_broadcast::payload(pool, device_id).await {
+        Ok(payload) => Ok(Some(payload)),
+        Err(error) => {
+            tracing::error!(%error, "status enrichment failed after commit");
+            Ok(None)
+        }
+    }
 }
 
 async fn run(
@@ -233,8 +242,7 @@ async fn run(
                                 }
                             }
                             Err(error) => {
-                                tracing::error!(%error, "Error updating device status; rejecting without requeue");
-                                let _ = delivery.nack(BasicNackOptions { multiple: false, requeue: false }).await;
+                                crate::queue_recovery::recover(&session.channel, &publisher.config.queue, &delivery, &error.to_string(), false).await;
                             }
                         }
                     }
