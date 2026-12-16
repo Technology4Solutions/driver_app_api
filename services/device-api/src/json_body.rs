@@ -5,6 +5,9 @@ use axum::{
 };
 use serde_json::Value;
 
+/// Match ReaxiumCloud deployment request-body limit (16 MiB).
+pub(crate) const MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 /// Volley 1.0.19 adds its body content type even when the app supplies one.
 /// Apache can combine those duplicate headers into a comma-separated value.
 pub struct LegacyJson(pub Value);
@@ -49,10 +52,12 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_headers_preserve_json_syntax_and_body_size_limits() {
-        let app = Router::new().route(
-            "/",
-            post(|LegacyJson(value): LegacyJson| async move { Json(value) }),
-        );
+        let app = Router::new()
+            .route(
+                "/",
+                post(|LegacyJson(value): LegacyJson| async move { Json(value) }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(MAX_JSON_BODY_BYTES));
         for headers in [
             vec!["application/json; charset=UTF-8"],
             vec![
@@ -74,6 +79,19 @@ mod tests {
                 StatusCode::OK
             );
         }
+        for size in [2 * 1024 * 1024 + 1, MAX_JSON_BODY_BYTES] {
+            let body = format!("\"{}\"", "x".repeat(size - 2));
+            let response = app.clone()
+                .oneshot(
+                    Request::post("/")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "body size {size}");
+        }
         for (content_type, body, status) in [
             (
                 "application/json, application/json",
@@ -92,7 +110,7 @@ mod tests {
             ),
             (
                 "application/json, application/json",
-                " ".repeat(2 * 1024 * 1024 + 1),
+                " ".repeat(MAX_JSON_BODY_BYTES + 1),
                 StatusCode::PAYLOAD_TOO_LARGE,
             ),
         ] {

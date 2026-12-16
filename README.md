@@ -2071,3 +2071,10 @@ validation remains available on these endpoints. Basic authentication is not
 accepted on driver login, token issuance, or other protected endpoints.
 This exception requests the existing recovery email; it does not issue a driver
 token or authorize a password change without the existing recovery link.
+
+### JSON request size
+
+JSON requests accept up to 16 MiB (16,777,216 bytes), matching the current
+ReaxiumCloud deployment's `LimitRequestBody` and `post_max_size = 16M`.
+The authentication middleware uses the same limit before adding signed queue
+context. Endpoint-specific photo/file limits remain in effect.
