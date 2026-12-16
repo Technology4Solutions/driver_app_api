@@ -1,0 +1,18 @@
+DROP TABLE IF EXISTS referral_status_history;
+DROP TABLE IF EXISTS referral_comment;
+DROP TABLE IF EXISTS referral_photo;
+DROP TABLE IF EXISTS referral_behavior_selection;
+DROP TABLE IF EXISTS referral_student;
+DROP TABLE IF EXISTS referral_behavior_item;
+DROP TABLE IF EXISTS referral;
+DROP TABLE IF EXISTS users;
+CREATE TABLE users(user_id BIGINT PRIMARY KEY,first_name VARCHAR(100),second_name VARCHAR(100),first_last_name VARCHAR(100),second_last_name VARCHAR(100),document_id VARCHAR(100));
+INSERT INTO users VALUES(10,'Driver',NULL,'One',NULL,NULL),(11,'Other',NULL,'Driver',NULL,NULL),(20,'Student',NULL,'One',NULL,'DOC20'),(21,'Student',NULL,'Two',NULL,'DOC21'),(30,'Manager',NULL,'One',NULL,NULL);
+CREATE TABLE referral(id BIGINT PRIMARY KEY AUTO_INCREMENT,device_id VARCHAR(100),local_id BIGINT,business_id BIGINT,submitter_user_id BIGINT,incident_datetime DATETIME,submission_datetime DATETIME,bus_number VARCHAR(100),route_id BIGINT,route_number VARCHAR(100),status VARCHAR(100),details TEXT,created_at DATETIME,updated_at DATETIME,management_unread TINYINT DEFAULT 1,driver_last_seen_at DATETIME,UNIQUE KEY(device_id,local_id));
+CREATE TABLE referral_student(id BIGINT PRIMARY KEY AUTO_INCREMENT,referral_id BIGINT,user_id BIGINT,FOREIGN KEY(referral_id) REFERENCES referral(id),FOREIGN KEY(user_id) REFERENCES users(user_id));
+CREATE TABLE referral_behavior_item(id BIGINT PRIMARY KEY,business_id BIGINT,description VARCHAR(200),sort_order INT,active TINYINT,created_at DATETIME);
+INSERT INTO referral_behavior_item VALUES(1,7,'Behavior A',2,1,'2026-01-01'),(2,7,'Behavior B',1,0,'2026-01-01'),(3,8,'Other business',0,1,'2026-01-01');
+CREATE TABLE referral_behavior_selection(id BIGINT PRIMARY KEY AUTO_INCREMENT,referral_id BIGINT,referral_behavior_item_id BIGINT,FOREIGN KEY(referral_id) REFERENCES referral(id),FOREIGN KEY(referral_behavior_item_id) REFERENCES referral_behavior_item(id));
+CREATE TABLE referral_photo(id BIGINT PRIMARY KEY AUTO_INCREMENT,referral_id BIGINT,file_path VARCHAR(500),storage_url VARCHAR(500),created_at DATETIME DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(referral_id) REFERENCES referral(id));
+CREATE TABLE referral_comment(id BIGINT PRIMARY KEY AUTO_INCREMENT,referral_id BIGINT,author_user_id BIGINT,comment_text TEXT,is_management TINYINT,visible_to_driver TINYINT,created_at DATETIME);
+CREATE TABLE referral_status_history(id BIGINT PRIMARY KEY AUTO_INCREMENT,referral_id BIGINT,from_status VARCHAR(100),to_status VARCHAR(100),changed_by_user_id BIGINT,note TEXT,created_at DATETIME);

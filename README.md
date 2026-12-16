@@ -2078,3 +2078,133 @@ JSON requests accept up to 16 MiB (16,777,216 bytes), matching the current
 ReaxiumCloud deployment's `LimitRequestBody` and `post_max_size = 16M`.
 The authentication middleware uses the same limit before adding signed queue
 context. Endpoint-specific photo/file limits remain in effect.
+
+JWT access-token validation allows 60 seconds of clock skew for expiry and future
+issuance/not-before timestamps. Token lifetime remains 900 seconds.
+
+## Employee attendance save
+
+`POST /employee_attendance/EmployeeAttendance/save` and `/EmployeeAttendance/save`
+(also with the `/school_bus_cloud` prefix) port Cloud's employee attendance saving
+flow. Use the existing Driver API JWT bearer session. The body is raw JSON:
+
+```json
+{"ReaxiumParameters":{"EmployeeAttendance":[{"user_id":10,"device_id":200,"access_type_id":4,"latitude":"28.0","longitude":"-80.0","datetime":"2026-01-15 08:00:00","traffic_type_id":1,"attendance_type":"ROUTE"}]}}
+```
+
+Records are grouped in first-seen user/day order, then sorted by raw datetime
+within each day. Duplicate detection uses user, original datetime and device;
+existing database duplicates include only status 1 records. Clock-in with a pending
+clock-in, clock-out without one, or an overlapping clock-out is saved as status 3
+with the same Cloud reason. Other records receive status 1. Business ID comes from
+the active user, falling back to 1 when absent or lookup fails. System-generated
+is always false. Each valid record immediately calls the existing database
+`sp_recalculate_attendance_blocks(user_id,date)` procedure. That procedure and the
+`users`, `employee_attendance`, and `employee_attendance_block_time` tables must
+already be installed; this endpoint does not install or replace them.
+
+Responses use HTTP 200 with `ReaxiumResponse.code = 0`, message
+`SUCCESSFUL REQUEST`, and one result object containing `saved_count`,
+`invalid_records`, `duplicates_filtered`, `users_processed`, `processing_details`,
+`duration_seconds`, and `success`. Processing/validation errors use code 3 with an
+empty object array. Authentication uses Driver API's existing HTTP 401/503 policy.
+Processing is synchronous; no RabbitMQ, broadcast, or whole-batch transaction is
+added. Previously saved records remain if a later record or recalculation fails.
+
+Compatibility details: Cloud validates required fields only on record zero;
+`attendance_type` is accessed at mapping time. Its DAO catches database insert
+errors and returns false, which its saving logic ignores. This port preserves
+that behavior, including potentially counting a failed insert as saved. Database
+write errors are logged. This is a known legacy limitation, not a persistence
+acknowledgement guarantee. Device timestamps use SQL/ISO date formats in UTC;
+unparseable date strings retain the epoch fallback. Arbitrary PHP `strtotime`
+relative-language expressions are not part of the device timestamp contract.
+
+Validation:
+
+```sh
+cargo test --locked --lib employee_attendance
+EMPLOYEE_ATTENDANCE_TEST_DATABASE_URL=mysql://user:password@localhost/employee_attendance_test \
+cargo test --locked --lib employee_attendance -- --include-ignored
+```
+
+Use a dedicated empty test schema. The database test installs a test-only
+recalculation procedure to exercise sequential state changes; production calls
+Cloud's actual existing procedure unchanged. ReaxiumDevice routing is not changed.
+
+## Referral services from ReaxiumDevice
+
+The following synchronous JSON endpoints port the Cloud referral controller:
+
+| POST endpoint | Required `ReaxiumParameters.Referral` fields |
+|---|---|
+| `/Referral/save` | `business_id`, `submitter_user_id` |
+| `/Referral/edit` | `referral_id`, `submitter_user_id` |
+| `/Referral/listForDriver` | `submitter_user_id` |
+| `/Referral/detail` | `referral_id`, `requester_user_id`, `requester_role` |
+| `/Referral/listBehaviorItems` | `business_id` |
+
+Each also accepts the `/school_bus_cloud` prefix. They use the existing Driver
+API bearer-session authentication. Raw JSON is accepted regardless of the
+Content-Type header, matching Cloud. Successful results are HTTP 200 with
+`{"ReaxiumResponse":{"code":0,"message":"SUCCESSFUL REQUEST","object":[...]}}`.
+Validation/business/database failures use HTTP 200/code 3, the error message,
+and an empty object array. Authentication retains Driver API's HTTP 401/503 policy.
+The shared 16 MiB request limit applies.
+
+`save` creates a referral or updates an existing `(device_id, local_id)` pair.
+The update replaces students and behaviors while keeping existing photos.
+Students accept IDs or `{user_id: ...}` objects; behavior selections accept IDs
+or `{id: ...}` objects. Nonpositive IDs are skipped. Unknown behavior IDs are
+skipped, with no additional business/active restriction. Duplicate input IDs are
+not silently deduplicated. `photo_urls` are inserted; `photo_local_paths` are
+ignored. Parent and child writes share a transaction. New referrals use the
+existing schema's `management_unread = 1` default; resync does not reset it.
+Cloud's management notification hook logs creation only; no new external message
+or push notification is introduced.
+
+`edit` checks the supplied submitter against the referral owner and rejects
+Closed referrals. It replaces editable scalars/students/behaviors, forces
+Modified status, sets `management_unread = 1`, and leaves `driver_last_seen_at`
+unchanged. A status-history row is added unless already Modified. Removed photo
+IDs are scoped to the referral; safe filename-only asset paths are unlinked
+best-effort using `REFERRAL_PHOTO_FOLDER_FULL_PATH`, as in Cloud. A later SQL
+rollback cannot restore an already-unlinked file, also matching Cloud.
+
+`listForDriver` restricts rows to the supplied submitter. Page starts at 1;
+page size defaults to 10 and is bounded to 1–200. Optional `status`,
+`incident_from`, and `incident_to` filters retain Cloud semantics, including
+full-day bounds for leading YYYY-MM-DD dates. Without an explicit range, the
+list includes submissions from the last 30 days plus older non-Closed referrals.
+Rows include counts, submitter name, and the last driver-visible comment date.
+
+`detail` preserves Cloud's request-role behavior: case-insensitive `driver`
+requests require matching ownership and hide internal comments; other requester
+roles retain Cloud's full comment visibility. Students, behaviors, usable photos,
+comments, and status history are enriched with the same names and fields. Photo
+URLs reuse `ASSETS_SERVER_FOLDER`; tablet-local photo placeholders are omitted.
+`listBehaviorItems` filters by business and active status unless `include_inactive`
+is PHP-truthy, then sorts by `sort_order` and ID. Temporal fields retain raw SQL
+strings rather than Cake entity ISO formatting.
+
+The existing `referral`, `referral_student`, `referral_behavior_item`,
+`referral_behavior_selection`, `referral_photo`, `referral_comment`,
+`referral_status_history`, and `users` schema must be installed. No migration or
+ReaxiumDevice routing change is made. Existing photo upload and student-notice
+sync endpoints are unchanged.
+
+Tests:
+
+```sh
+cargo test --locked --lib referrals
+REFERRAL_SERVICES_TEST_DATABASE_URL=mysql://user:password@localhost/referral_services_test \
+cargo test --locked --lib referrals::tests::mysql_create -- --ignored --test-threads=1
+```
+
+Use a dedicated empty schema. `cloud_controller_response_parity` additionally
+runs the original Cloud `ReferralController.php` and validator through the
+isolated PHP adapter `tests/support/referral_cloud_oracle.php`, against the
+separate `referral_services_cloud_test` schema. Set `REFERRAL_CLOUD_ORACLE_URL`
+and `ASSETS_SERVER_FOLDER=https://assets.test/` and run the tests serially.
+Only generated `created_at`/`updated_at` values are normalized during comparison.
+The adapter is test infrastructure and must never be exposed as an API service.

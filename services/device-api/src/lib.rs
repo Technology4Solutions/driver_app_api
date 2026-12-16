@@ -8,6 +8,7 @@ pub mod business_workers;
 pub mod database;
 pub mod device_access;
 pub mod device_attendance;
+pub mod employee_attendance;
 pub mod device_configuration;
 pub mod device_login;
 pub mod device_route_associations;
@@ -22,6 +23,7 @@ pub mod limited_routes;
 pub mod offline_locations;
 pub mod password_recovery;
 pub mod referral_photo;
+pub mod referrals;
 pub mod route_information;
 pub mod rfid;
 pub mod seating_chart_sync;
@@ -383,6 +385,20 @@ pub fn router(metrics: Metrics) -> Router {
             "/api/auth/logout-all",
             axum::routing::post(auth_sessions::logout_all),
         )
+        .route("/employee_attendance/EmployeeAttendance/save", axum::routing::post(employee_attendance::save))
+        .route("/school_bus_cloud/employee_attendance/EmployeeAttendance/save", axum::routing::post(employee_attendance::save))
+        .route("/EmployeeAttendance/save", axum::routing::post(employee_attendance::save))
+        .route("/school_bus_cloud/EmployeeAttendance/save", axum::routing::post(employee_attendance::save))
+        .route("/Referral/save", axum::routing::post(referrals::save))
+        .route("/school_bus_cloud/Referral/save", axum::routing::post(referrals::save))
+        .route("/Referral/edit", axum::routing::post(referrals::edit))
+        .route("/school_bus_cloud/Referral/edit", axum::routing::post(referrals::edit))
+        .route("/Referral/listForDriver", axum::routing::post(referrals::list_for_driver))
+        .route("/school_bus_cloud/Referral/listForDriver", axum::routing::post(referrals::list_for_driver))
+        .route("/Referral/detail", axum::routing::post(referrals::detail))
+        .route("/school_bus_cloud/Referral/detail", axum::routing::post(referrals::detail))
+        .route("/Referral/listBehaviorItems", axum::routing::post(referrals::list_behavior_items))
+        .route("/school_bus_cloud/Referral/listBehaviorItems", axum::routing::post(referrals::list_behavior_items))
         .route_layer(middleware::from_fn(access_control::guard))
         .route("/", get(|| async { "Hello, world!" }))
         .route("/api/auth/token", axum::routing::post(auth::token))
