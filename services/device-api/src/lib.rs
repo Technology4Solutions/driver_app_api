@@ -392,6 +392,7 @@ pub fn router(metrics: Metrics) -> Router {
         )
         .layer(middleware::from_fn_with_state(metrics, telemetry::observe))
         .layer(Extension(password_recovery::RecoveryCredentials::from_env()))
+        .layer(axum::extract::DefaultBodyLimit::max(json_body::MAX_JSON_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
 }
 

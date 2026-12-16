@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     body::{to_bytes, Body},
-    extract::Request,
+    extract::{DefaultBodyLimit, Request},
     http::{header, StatusCode},
     middleware::Next,
     response::Response,
@@ -14,8 +14,9 @@ use axum::{
 use serde_json::Value;
 use sqlx::MySqlPool;
 use std::sync::Arc;
+use tower::{Layer, ServiceExt};
 const CONTEXT: &str = "_driver_api_auth";
-const BODY_LIMIT: usize = 2 * 1024 * 1024;
+const BODY_LIMIT: usize = crate::json_body::MAX_JSON_BODY_BYTES;
 
 pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
     if request
@@ -148,8 +149,17 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
         return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
     }
     parts.headers.remove(header::CONTENT_LENGTH);
-    next.run(Request::from_parts(parts, Body::from(body.to_string())))
+    let stamped = body.to_string();
+    // The original body was bounded above. Internal signing metadata must not
+    // make an otherwise valid 16 MiB request fail the downstream JSON extractor.
+    let service = DefaultBodyLimit::max(stamped.len()).layer(next);
+    match service
+        .oneshot(Request::from_parts(parts, Body::from(stamped)))
         .await
+    {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
 }
 fn namespace(path: &str) -> &'static str {
     if path.contains("/DeviceStatus/") {
