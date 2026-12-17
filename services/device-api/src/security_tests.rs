@@ -222,6 +222,11 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
     let stored: std::collections::HashMap<String, String> =
         conn.hgetall(auth_sessions::session_key(sid)).await.unwrap();
     assert_eq!(stored["refresh_hash"], auth_sessions::hash(refresh));
+    let issued: u64 = stored["issued_at"].parse().unwrap();
+    let expires: u64 = stored["expires_at"].parse().unwrap();
+    assert_eq!(session["refresh_expires_in"].as_u64(), Some(expires - issued));
+    let issue_date = chrono::DateTime::from_timestamp(issued as i64, 0).unwrap().date_naive();
+    assert_eq!(expires as i64, issue_date.succ_opt().unwrap().and_hms_opt(4,0,0).unwrap().and_utc().timestamp());
     assert!(!stored.values().any(|v| v == refresh || v == &hash));
     let identity = auth_sessions::Identity {
         user_id: 42,
@@ -271,6 +276,10 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_ne!(session["refresh_token"], next["refresh_token"]);
+    let rotated: std::collections::HashMap<String,String> = conn.hgetall(auth_sessions::session_key(sid)).await.unwrap();
+    assert_eq!(rotated["issued_at"], stored["issued_at"], "rotation keeps login issue time");
+    assert_eq!(rotated["expires_at"], stored["expires_at"], "rotation never extends the cutoff");
+    assert!(next["refresh_expires_in"].as_u64().unwrap() <= session["refresh_expires_in"].as_u64().unwrap());
     assert_eq!(
         post(
             app.clone(),
@@ -449,6 +458,21 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         .0,
         StatusCode::UNAUTHORIZED
     );
+    // Even a retained Redis hash/TTL must not admit old, future, or pre-migration sessions.
+    for offset in [-2i64, 1, 0] {
+        let (_, expired) = post(app.clone(), "/api/auth/token", None, login.clone()).await;
+        let refresh = expired["refresh_token"].as_str().unwrap();
+        let key = auth_sessions::session_key(&refresh[..32]);
+        if offset == 0 {
+            let _:usize = conn.hdel(&key,"issued_at").await.unwrap();
+        } else {
+            let issued = chrono::Utc::now() + chrono::Duration::days(offset);
+            let expiry = issued.date_naive().succ_opt().unwrap().and_hms_opt(4,0,0).unwrap().and_utc().timestamp();
+            let _:() = conn.hset_multiple(&key,&[("issued_at",issued.timestamp().to_string()),("expires_at",expiry.to_string())]).await.unwrap();
+        }
+        assert_eq!(post(app.clone(),"/api/auth/refresh",None,json!({"refresh_token":refresh})).await.0,StatusCode::UNAUTHORIZED);
+        assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(expired["access_token"].as_str().unwrap()),event.clone()).await.0,StatusCode::UNAUTHORIZED);
+    }
     let (_, cached) = post(app.clone(), "/api/auth/token", None, login.clone()).await;
     std::env::set_var("REDIS_URL", "redis://127.0.0.1:1/");
     assert_eq!(
