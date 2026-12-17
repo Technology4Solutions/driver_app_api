@@ -37,6 +37,12 @@ fn targets(body: &Value) -> Option<Targets> {
 }
 
 pub(crate) async fn allowed(pool: &MySqlPool, user_id: i64, body: &Value) -> Result<bool, sqlx::Error> {
+    allowed_for_request(pool, user_id, body, false).await
+}
+
+// Linked schools are valid student-association scopes, not permission to use
+// another company's devices. Callers must opt in only for student services.
+pub(crate) async fn allowed_for_request(pool: &MySqlPool, user_id: i64, body: &Value, linked_schools: bool) -> Result<bool, sqlx::Error> {
     let Some(targets) = targets(body) else { return Ok(false); };
     if targets.devices.is_empty() && targets.serials.is_empty() && targets.businesses.is_empty() {
         return Ok(true);
@@ -45,7 +51,14 @@ pub(crate) async fn allowed(pool: &MySqlPool, user_id: i64, body: &Value) -> Res
         "SELECT CAST(business_id AS SIGNED) FROM users WHERE user_id=? AND business_id>0"
     ).bind(user_id).fetch_optional(pool).await?;
     let Some(business) = business else { return Ok(false); };
-    if targets.businesses.iter().any(|id| *id != business) { return Ok(false); }
+    let foreign: Vec<i64> = targets.businesses.iter().copied().filter(|id| *id != business).collect();
+    if !foreign.is_empty() {
+        if !linked_schools { return Ok(false); }
+        let schools: Vec<i64> = sqlx::query_scalar(
+            "SELECT CAST(business_id_worker AS SIGNED) FROM business_relationship WHERE business_id_owner=?"
+        ).bind(business).fetch_all(pool).await?;
+        if foreign.iter().any(|id| !schools.contains(id)) { return Ok(false); }
+    }
     // Chunk large offline batches to stay below MySQL's prepared parameter limit.
     let devices: Vec<_> = targets.devices.into_iter().collect();
     for chunk in devices.chunks(500) {

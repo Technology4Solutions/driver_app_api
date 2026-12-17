@@ -78,9 +78,14 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
         Err(_) => return auth_sessions::failure(StatusCode::PAYLOAD_TOO_LARGE),
     };
     if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
-        match crate::business_access::allowed(&pool, identity.user_id, &body).await {
+        let student_scope = matches!(parts.uri.path().strip_prefix("/school_bus_cloud").unwrap_or(parts.uri.path()),
+            "/Users/allUsersWithFilterForDevice" | "/Users/createUser" | "/Users/createStakeholderUser");
+        match crate::business_access::allowed_for_request(&pool, identity.user_id, &body, student_scope).await {
             Ok(true) => (),
-            Ok(false) => return auth_sessions::failure(StatusCode::FORBIDDEN),
+            Ok(false) => {
+                tracing::warn!(path = %parts.uri.path(), user_id = identity.user_id, "Request rejected by business authorization");
+                return auth_sessions::failure(StatusCode::FORBIDDEN);
+            }
             Err(error) => {
                 tracing::error!(%error, "Business authorization unavailable");
                 return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);

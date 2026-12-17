@@ -1278,6 +1278,13 @@ Business boundaries are checked before handlers write or publish. Device IDs
 `ReaxiumParameters`, including nested offline batches, must be linked through
 `device_business` to the authenticated user's database `users.business_id`.
 Explicit `business_id` / `businessId` values must match that business too.
+Student search and user creation (`Users/allUsersWithFilterForDevice`,
+`Users/createUser`, `Users/createStakeholderUser`, including `/school_bus_cloud`
+aliases) also accept directly linked schools from `business_relationship`
+(`business_id_owner` = authenticated business, `business_id_worker` = school),
+matching the existing student-management relationship. This exception never
+permits devices belonging solely to another business and does not apply to
+queued traffic or attendance.
 Drivers can switch between devices linked to their business, including devices
 linked to several businesses. No fixed driver/device assignment, route assignment,
 or equality between passenger `user_id` and token subject is imposed. A foreign,
