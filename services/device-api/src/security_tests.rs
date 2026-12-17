@@ -44,7 +44,7 @@ async fn post(app: Router, path: &str, token: Option<&str>, body: Value) -> (Sta
 async fn all_protected_aliases_return_real_401_without_reading_body_or_database() {
     let config = config();
     let now = jsonwebtoken::get_current_timestamp();
-    let expired=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":"driver_app_api","aud":"driver_app_api","sub":"42","sid":"test","iat":now-60,"exp":now-1}),&jsonwebtoken::EncodingKey::from_secret(config.jwt_secret.as_bytes())).unwrap();
+    let expired=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"iss":"driver_app_api","aud":"driver_app_api","sub":"42","sid":"test","iat":now-900,"exp":now-120}),&jsonwebtoken::EncodingKey::from_secret(config.jwt_secret.as_bytes())).unwrap();
     let legacy = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({"iss":"driver_app_api","aud":"driver_app_api","sub":"42","iat":now,"exp":now+900}),

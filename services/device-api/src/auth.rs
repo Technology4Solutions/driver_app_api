@@ -14,6 +14,7 @@ use std::sync::Arc;
 const ISSUER: &str = "driver_app_api";
 const AUDIENCE: &str = "driver_app_api";
 pub const TOKEN_LIFETIME_SECONDS: u64 = 900;
+const CLOCK_LEEWAY_SECONDS: u64 = 60;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Claims {
@@ -70,7 +71,8 @@ pub(crate) fn identity(
         return None;
     }
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.leeway = 0;
+    validation.leeway = CLOCK_LEEWAY_SECONDS;
+    validation.validate_nbf = true;
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     validation.set_issuer(&[ISSUER]);
     validation.set_audience(&[AUDIENCE]);
@@ -83,7 +85,10 @@ pub(crate) fn identity(
     .claims;
     let now = jsonwebtoken::get_current_timestamp();
     let user_id = claims.sub.parse::<i64>().ok().filter(|id| *id > 0)?;
-    if claims.sid.is_empty() || claims.exp <= now || claims.iat > now {
+    if claims.sid.is_empty()
+        || claims.exp <= now.saturating_sub(CLOCK_LEEWAY_SECONDS)
+        || claims.iat > now.saturating_add(CLOCK_LEEWAY_SECONDS)
+    {
         return None;
     }
     Some(crate::auth_sessions::Identity {
@@ -297,6 +302,24 @@ mod tests {
         assert!(!password_matches("password", "invalid"));
     }
     #[test]
+    fn tolerates_small_clock_skew_but_rejects_large_skew() {
+        let config = config();
+        let now = jsonwebtoken::get_current_timestamp();
+        for (iat, nbf, exp, expected) in [
+            (now - 900, now - 900, now - 30, true),
+            (now + 30, now + 30, now + 900, true),
+            (now + 120, now, now + 900, false),
+            (now, now + 120, now + 900, false),
+            (now - 900, now - 900, now - 120, false),
+        ] {
+            let claims = serde_json::json!({"sub":"42", "sid":"test-session",
+                "iss":ISSUER, "aud":AUDIENCE, "iat":iat, "nbf":nbf, "exp":exp});
+            let token = encode(&Header::new(Algorithm::HS256), &claims,
+                &EncodingKey::from_secret(config.jwt_secret.as_bytes())).unwrap();
+            assert_eq!(accepts(&config, &format!("Bearer {token}")), expected);
+        }
+    }
+    #[test]
     fn rejects_basic_tampered_expired_and_wrong_claims() {
         let config = config();
         assert!(!accepts(&config, "Basic YXBpOmN1cnJlbnQ6cGFzc3dvcmQ="));
@@ -319,8 +342,8 @@ mod tests {
         for variant in 0..6 {
             let mut claims = good.clone();
             match variant {
-                0 => claims.exp = now - 1,
-                1 => claims.exp = now,
+                0 => claims.exp = now - CLOCK_LEEWAY_SECONDS - 1,
+                1 => claims.exp = now - CLOCK_LEEWAY_SECONDS,
                 2 => claims.iss = "other".into(),
                 3 => claims.aud = "other".into(),
                 4 => claims.sub = String::new(),
