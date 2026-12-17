@@ -1238,7 +1238,7 @@ Request a token with `POST /api/auth/token`, `Content-Type: application/json`:
 A successful response is HTTP 200:
 
 ```json
-{"access_token":"<signed JWT>","token_type":"Bearer","expires_in":900,"refresh_token":"<random token>","refresh_expires_in":2592000}
+{"access_token":"<signed JWT>","token_type":"Bearer","expires_in":900,"refresh_token":"<random token>","refresh_expires_in":64800}
 ```
 
 Invalid credentials return HTTP 401; malformed JSON or missing fields return HTTP 400.
@@ -1283,7 +1283,16 @@ returns a 15-minute `access_token`, a `refresh_token`, `expires_in`,
 `refresh_expires_in`, and `token_type: "Bearer"`. Refresh tokens have a random
 128-bit session locator and a random 256-bit secret, encoded as 96 hexadecimal
 characters. Redis stores a hash of the complete token, not its plaintext. Sessions
-expire 30 days after login, without sliding extension.
+expire at **04:00 UTC on the day after the original login date**, without sliding
+extension. A December 17 login at 10:00 UTC expires December 18 at 04:00 UTC;
+a December 17 login at 23:59 UTC has the same cutoff. `refresh_expires_in` reports
+the actual remaining lifetime (the example above uses 18 hours).
+Refresh is valid on the issue day, then only before 04:00 the following day.
+Older, future-dated, malformed and legacy sessions lacking `issued_at` are rejected.
+Rotation keeps the original issue time and deadline. At exactly 04:00 the session
+is invalid, without JWT clock tolerance extending this deadline. Access JWTs
+still have a 900-second lifetime, but admission also requires an active backing
+session. Existing sessions require a new password login after deployment.
 
 - `POST /api/auth/refresh` accepts `{"refresh_token":"..."}` and returns a new
   access/refresh pair. Save the new refresh token after every success and serialize
