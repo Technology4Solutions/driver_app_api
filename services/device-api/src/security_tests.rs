@@ -133,9 +133,7 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         .unwrap();
     let pool = MySqlPool::connect(&url).await.unwrap();
     for statement in [
-        "DROP TABLE IF EXISTS user_access_data,users,device_business,reaxium_device,business_relationship",
-        "CREATE TABLE business_relationship (business_id_owner BIGINT,business_id_worker BIGINT)",
-        "INSERT INTO business_relationship VALUES (7,70),(8,80)",
+        "DROP TABLE IF EXISTS user_access_data,users,device_business,reaxium_device",
         "CREATE TABLE device_business (device_id BIGINT,business_id BIGINT)",
         "CREATE TABLE reaxium_device (device_id BIGINT PRIMARY KEY,device_serial VARCHAR(100))",
         "INSERT INTO device_business VALUES (935,7),(936,8),(937,7),(938,7),(938,8)",
@@ -201,9 +199,9 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         .0,
         StatusCode::OK
     );
-    // A transport operator can associate students from its linked schools.
+    // The device guard must leave student business scope to existing handlers.
     for path in ["/Users/allUsersWithFilterForDevice", "/school_bus_cloud/Users/allUsersWithFilterForDevice", "/Users/createUser"] {
-        for (business,expected) in [(7,StatusCode::OK),(70,StatusCode::OK),(80,StatusCode::FORBIDDEN),(8,StatusCode::FORBIDDEN)] {
+        for (business,expected) in [(7,StatusCode::OK),(70,StatusCode::OK),(80,StatusCode::OK),(8,StatusCode::OK)] {
             let body=json!({"ReaxiumParameters":{"Users":{"business_id":business,"filter":"Student"}}});
             assert_eq!(post(app.clone(),path,Some(access),body).await.0,expected);
         }
@@ -211,10 +209,10 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         assert_eq!(post(app.clone(),path,Some(access),body).await.0,StatusCode::FORBIDDEN);
     }
     let body=json!({"ReaxiumParameters":{"DeviceTraffic":{"device_id":935,"business_id":70}}});
-    assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(access),body).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(access),body).await.0,StatusCode::OK);
     // Only business boundaries are enforced, not driver/device assignments.
     for (device, business, expected) in [(936,8,StatusCode::FORBIDDEN),(936,7,StatusCode::FORBIDDEN),
-        (937,7,StatusCode::OK),(938,7,StatusCode::OK),(935,8,StatusCode::FORBIDDEN),(999,7,StatusCode::FORBIDDEN)] {
+        (937,7,StatusCode::OK),(938,7,StatusCode::OK),(935,8,StatusCode::OK),(999,7,StatusCode::FORBIDDEN)] {
         let event = json!({"ReaxiumParameters":{"DeviceTraffic":{"device_id":device,"driver_id":43,"business_id":business}}});
         assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(access),event).await.0,expected);
     }

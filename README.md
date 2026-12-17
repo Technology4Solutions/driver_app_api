@@ -1277,20 +1277,17 @@ Business boundaries are checked before handlers write or publish. Device IDs
 (`device_id` / `deviceId`) and serials (`device_imei` / `device_serial`) in
 `ReaxiumParameters`, including nested offline batches, must be linked through
 `device_business` to the authenticated user's database `users.business_id`.
-Explicit `business_id` / `businessId` values must match that business too.
-Student search and user creation (`Users/allUsersWithFilterForDevice`,
-`Users/createUser`, `Users/createStakeholderUser`, including `/school_bus_cloud`
-aliases) also accept directly linked schools from `business_relationship`
-(`business_id_owner` = authenticated business, `business_id_worker` = school),
-matching the existing student-management relationship. This exception never
-permits devices belonging solely to another business and does not apply to
-queued traffic or attendance.
+The middleware checks the device's database relationships, not submitted
+`business_id` / `businessId` values. Those can identify a student's school rather
+than the device owner's business; existing endpoint validation and business rules
+continue to handle them. Requests without a device target pass through this
+check, preserving student search and association behavior.
 Drivers can switch between devices linked to their business, including devices
 linked to several businesses. No fixed driver/device assignment, route assignment,
 or equality between passenger `user_id` and token subject is imposed. A foreign,
 unknown, or unassociated target returns HTTP 403 before processing any batch item;
 database failures return 503. No database migration or new Vault keys are needed.
-This checks submitted device and business targets; it does not add ownership checks
+This checks submitted device targets against the driver’s database business; it does not add ownership checks
 for resources addressed solely by another identifier, such as a referral ID.
 
 `POST /api/auth/token` accepts `{"username":"...","password":"..."}` and
