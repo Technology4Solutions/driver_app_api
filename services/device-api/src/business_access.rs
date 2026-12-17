@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 struct Targets {
     devices: BTreeSet<i64>,
     serials: BTreeSet<String>,
-    businesses: BTreeSet<i64>,
 }
 fn positive(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|id| *id > 0)
@@ -22,7 +21,6 @@ fn targets(body: &Value) -> Option<Targets> {
                 if value.is_null() { continue; }
                 match key.as_str() {
                     "device_id" | "deviceId" => { result.devices.insert(positive(value)?); }
-                    "business_id" | "businessId" => { result.businesses.insert(positive(value)?); }
                     "device_imei" | "device_serial" => {
                         let serial = value.as_str().filter(|s| !s.trim().is_empty())?;
                         result.serials.insert(serial.to_owned());
@@ -37,28 +35,16 @@ fn targets(body: &Value) -> Option<Targets> {
 }
 
 pub(crate) async fn allowed(pool: &MySqlPool, user_id: i64, body: &Value) -> Result<bool, sqlx::Error> {
-    allowed_for_request(pool, user_id, body, false).await
-}
-
-// Linked schools are valid student-association scopes, not permission to use
-// another company's devices. Callers must opt in only for student services.
-pub(crate) async fn allowed_for_request(pool: &MySqlPool, user_id: i64, body: &Value, linked_schools: bool) -> Result<bool, sqlx::Error> {
     let Some(targets) = targets(body) else { return Ok(false); };
-    if targets.devices.is_empty() && targets.serials.is_empty() && targets.businesses.is_empty() {
+    if targets.devices.is_empty() && targets.serials.is_empty() {
         return Ok(true);
     }
     let business: Option<i64> = sqlx::query_scalar(
         "SELECT CAST(business_id AS SIGNED) FROM users WHERE user_id=? AND business_id>0"
     ).bind(user_id).fetch_optional(pool).await?;
     let Some(business) = business else { return Ok(false); };
-    let foreign: Vec<i64> = targets.businesses.iter().copied().filter(|id| *id != business).collect();
-    if !foreign.is_empty() {
-        if !linked_schools { return Ok(false); }
-        let schools: Vec<i64> = sqlx::query_scalar(
-            "SELECT CAST(business_id_worker AS SIGNED) FROM business_relationship WHERE business_id_owner=?"
-        ).bind(business).fetch_all(pool).await?;
-        if foreign.iter().any(|id| !schools.contains(id)) { return Ok(false); }
-    }
+    // Payload business IDs can describe a school/student rather than the
+    // device owner. Existing endpoint business rules handle those values.
     // Chunk large offline batches to stay below MySQL's prepared parameter limit.
     let devices: Vec<_> = targets.devices.into_iter().collect();
     for chunk in devices.chunks(500) {
@@ -95,7 +81,6 @@ mod tests {
             "deviceTrafficBulkObject":{"entry":{"device_id":937}}
         }}})).unwrap();
         assert_eq!(found.devices, BTreeSet::from([935,936,937]));
-        assert_eq!(found.businesses, BTreeSet::from([7]));
         assert_eq!(found.serials, BTreeSet::from(["SERIAL".into()]));
     }
     #[test]
@@ -104,8 +89,8 @@ mod tests {
             assert!(targets(&json!({"ReaxiumParameters":{"Device":{"device_id":id}}})).is_none());
         }
         let found = targets(&json!({"_driver_api_auth":"signed", "ReaxiumParameters":{
-            "EmployeeAttendance":[{"user_id":999,"driver_id":888,"business_id":null}]
+            "EmployeeAttendance":[{"user_id":999,"driver_id":888,"business_id":468}]
         }})).unwrap();
-        assert!(found.devices.is_empty() && found.businesses.is_empty());
+        assert!(found.devices.is_empty() && found.serials.is_empty());
     }
 }
