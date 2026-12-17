@@ -1,4 +1,4 @@
-//! Session authentication and signed queue context; resource-level 403 checks are disabled.
+//! Session authentication, business boundaries and signed queue context.
 use crate::{
     auth,
     auth_sessions::{self, Identity},
@@ -70,6 +70,24 @@ pub(crate) async fn guard(mut request: Request, next: Next) -> Response {
     if request.uri().path().starts_with("/api/auth/") {
         return next.run(request).await;
     }
+    // Inspect every batch item before any handler can write or publish. Keep the
+    // original bytes for legacy handlers (including their JSON error envelopes).
+    let (parts, original) = request.into_parts();
+    let bytes = match to_bytes(original, BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => return auth_sessions::failure(StatusCode::PAYLOAD_TOO_LARGE),
+    };
+    if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
+        match crate::business_access::allowed(&pool, identity.user_id, &body).await {
+            Ok(true) => (),
+            Ok(false) => return auth_sessions::failure(StatusCode::FORBIDDEN),
+            Err(error) => {
+                tracing::error!(%error, "Business authorization unavailable");
+                return auth_sessions::failure(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+    }
+    let request = Request::from_parts(parts, Body::from(bytes));
     // These synchronous legacy handlers do not publish queue messages. Preserve
     // their JSON/header error envelopes and acceptance of raw JSON with form headers.
     if matches!(
@@ -274,6 +292,9 @@ pub(crate) async fn queued(
     }
     if !auth_sessions::active(pool, &claims.identity).await? {
         return Err("revoked queued session".into());
+    }
+    if !crate::business_access::allowed(pool, claims.identity.user_id, body).await? {
+        return Err("queued device/business outside authenticated user's business".into());
     }
     Ok(())
 }

@@ -251,6 +251,31 @@ async fn rotate(pool: &MySqlPool, config: &Config, token: &str) -> Result<Option
     .await?;
     Ok((result == 1).then_some(body))
 }
+/// Idempotent logout using a refresh credential, including a consumed rotation
+/// token. This remains usable when the short-lived access token has expired.
+pub async fn revoke(body: Result<Json<Refresh>, JsonRejection>) -> Response {
+    let Ok(Json(input)) = body else { return failure(StatusCode::BAD_REQUEST); };
+    if input.refresh_token.len() != 96 || !input.refresh_token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return failure(StatusCode::BAD_REQUEST);
+    }
+    let result = async {
+        let mut conn = connection().await?;
+        let sid = &input.refresh_token[..32];
+        let _: i32 = redis::Script::new(r#"
+            local current=redis.call('HGET',KEYS[1],'refresh_hash')
+            if current==ARGV[1] or redis.call('HEXISTS',KEYS[1],'used:'..ARGV[1])==1 then
+                redis.call('DEL',KEYS[1])
+            end
+            return 1
+        "#).key(session_key(sid)).arg(hash(&input.refresh_token)).invoke_async(&mut conn).await?;
+        Ok::<_, Error>(())
+    }.await;
+    match result {
+        Ok(()) => response(StatusCode::OK,json!({"revoked":true})),
+        Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 pub async fn logout(Extension(identity): Extension<Identity>) -> Response {
     let result = async {
         let mut conn = connection().await?;

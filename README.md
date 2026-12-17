@@ -1273,10 +1273,18 @@ remain the source of login credentials and account status; authentication only
 reads those tables. Keep Redis AOF persistence and its existing volume enabled.
 If session state is lost or evicted, the affected client must log in again.
 
-Resource-level authorization that returned HTTP 403 is temporarily reverted.
-A valid session is not currently restricted to particular devices, drivers or
-businesses. Endpoint payload validation remains in place. The HTTP test script
-explicitly skips 403 cases.
+Business boundaries are checked before handlers write or publish. Device IDs
+(`device_id` / `deviceId`) and serials (`device_imei` / `device_serial`) in
+`ReaxiumParameters`, including nested offline batches, must be linked through
+`device_business` to the authenticated user's database `users.business_id`.
+Explicit `business_id` / `businessId` values must match that business too.
+Drivers can switch between devices linked to their business, including devices
+linked to several businesses. No fixed driver/device assignment, route assignment,
+or equality between passenger `user_id` and token subject is imposed. A foreign,
+unknown, or unassociated target returns HTTP 403 before processing any batch item;
+database failures return 503. No database migration or new Vault keys are needed.
+This checks submitted device and business targets; it does not add ownership checks
+for resources addressed solely by another identifier, such as a referral ID.
 
 `POST /api/auth/token` accepts `{"username":"...","password":"..."}` and
 returns a 15-minute `access_token`, a `refresh_token`, `expires_in`,
@@ -1320,8 +1328,7 @@ Queue messages contain a server-signed identity and a digest binding that identi
 to the payload. Workers verify signatures and session validity before processing.
 Drain old queues before deploying; legacy messages without signed context are
 rejected. `REAXIUM_API_JWT_SECRET` is also used for queue verification, so rotating
-it invalidates queued messages signed with the previous key. Resource ownership
-checks are disabled in workers as well.
+it invalidates queued messages signed with the previous key. Workers also recheck device/business boundaries against current database relationships.
 
 Dispatcher authentication remains Basic using
 `DISPATCHER_USERNAME`/`DISPATCHER_PASSWORD`, independently of client sessions.
@@ -1336,10 +1343,10 @@ SECURITY_REDIS_URL=redis://localhost:6381/ \
 
 Use a disposable Redis instance and the exact MySQL database name
 `device_api_security_test`. The test recreates its `users` and `user_access_data`
-fixtures, verifies that no other SQL tables are needed, and covers refresh replay,
+fixtures plus the existing device/business relationships, and covers refresh replay,
 concurrency, logout, password/account changes, queue integrity, cache loss, and
-fail-closed behavior during Redis outages. Resource IDs are deliberately not
-restricted by authentication while 403 enforcement is reverted.
+fail-closed behavior during Redis outages, switching devices within a business,
+cross-business rejection, mixed offline batches, and worker business checks.
 
 ### Legacy device access download
 
@@ -2217,3 +2224,14 @@ separate `referral_services_cloud_test` schema. Set `REFERRAL_CLOUD_ORACLE_URL`
 and `ASSETS_SERVER_FOLDER=https://assets.test/` and run the tests serially.
 Only generated `created_at`/`updated_at` values are normalized during comparison.
 The adapter is test infrastructure and must never be exposed as an API service.
+
+### Revocation on device logout
+
+`POST /api/auth/revoke` accepts `{"refresh_token":"..."}` without an access header.
+It deletes the matching server session, invalidating all access/refresh tokens
+for that session. A current or previously consumed refresh token can revoke its
+own session (covers logout racing with rotation). A forged secret cannot revoke
+someone else's session. Unknown/already-revoked valid-format tokens return HTTP
+200 with `{"revoked":true}`. Malformed requests return 400; Redis outages return
+503 so an offline logout queue can retry safely. `/api/auth/logout` and
+`/api/auth/logout-all` remain available with Bearer authentication.
