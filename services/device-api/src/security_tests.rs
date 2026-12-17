@@ -163,6 +163,7 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         )
         .route_layer(middleware::from_fn(access_control::guard))
         .route("/api/auth/token", axum::routing::post(auth::token))
+        .route("/api/auth/revoke", axum::routing::post(auth_sessions::revoke))
         .route(
             "/api/auth/refresh",
             axum::routing::post(auth_sessions::refresh),
@@ -473,6 +474,18 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         assert_eq!(post(app.clone(),"/api/auth/refresh",None,json!({"refresh_token":refresh})).await.0,StatusCode::UNAUTHORIZED);
         assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(expired["access_token"].as_str().unwrap()),event.clone()).await.0,StatusCode::UNAUTHORIZED);
     }
+    let (_, revocable) = post(app.clone(), "/api/auth/token", None, login.clone()).await;
+    let original = revocable["refresh_token"].as_str().unwrap();
+    let forged = format!("{}{}", &original[..32], "0".repeat(64));
+    assert_eq!(post(app.clone(),"/api/auth/revoke",None,json!({"refresh_token":forged})).await.0,StatusCode::OK);
+    assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(revocable["access_token"].as_str().unwrap()),event.clone()).await.0,StatusCode::OK);
+    let (_, rotated) = post(app.clone(),"/api/auth/refresh",None,json!({"refresh_token":original})).await;
+    for _ in 0..2 {
+        assert_eq!(post(app.clone(),"/api/auth/revoke",None,json!({"refresh_token":original})).await.0,StatusCode::OK);
+    }
+    assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(rotated["access_token"].as_str().unwrap()),event.clone()).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(post(app.clone(),"/api/auth/refresh",None,json!({"refresh_token":rotated["refresh_token"]})).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(post(app.clone(),"/api/auth/revoke",None,json!({"refresh_token":"bad"})).await.0,StatusCode::BAD_REQUEST);
     let (_, cached) = post(app.clone(), "/api/auth/token", None, login.clone()).await;
     std::env::set_var("REDIS_URL", "redis://127.0.0.1:1/");
     assert_eq!(

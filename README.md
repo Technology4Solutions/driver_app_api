@@ -2217,3 +2217,14 @@ separate `referral_services_cloud_test` schema. Set `REFERRAL_CLOUD_ORACLE_URL`
 and `ASSETS_SERVER_FOLDER=https://assets.test/` and run the tests serially.
 Only generated `created_at`/`updated_at` values are normalized during comparison.
 The adapter is test infrastructure and must never be exposed as an API service.
+
+### Revocation on device logout
+
+`POST /api/auth/revoke` accepts `{"refresh_token":"..."}` without an access header.
+It deletes the matching server session, invalidating all access/refresh tokens
+for that session. A current or previously consumed refresh token can revoke its
+own session (covers logout racing with rotation). A forged secret cannot revoke
+someone else's session. Unknown/already-revoked valid-format tokens return HTTP
+200 with `{"revoked":true}`. Malformed requests return 400; Redis outages return
+503 so an offline logout queue can retry safely. `/api/auth/logout` and
+`/api/auth/logout-all` remain available with Bearer authentication.

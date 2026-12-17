@@ -402,6 +402,7 @@ pub fn router(metrics: Metrics) -> Router {
         .route_layer(middleware::from_fn(access_control::guard))
         .route("/", get(|| async { "Hello, world!" }))
         .route("/api/auth/token", axum::routing::post(auth::token))
+        .route("/api/auth/revoke", axum::routing::post(auth_sessions::revoke))
         .route(
             "/api/auth/refresh",
             axum::routing::post(auth_sessions::refresh),
