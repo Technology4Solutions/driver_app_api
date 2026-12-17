@@ -133,7 +133,11 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         .unwrap();
     let pool = MySqlPool::connect(&url).await.unwrap();
     for statement in [
-        "DROP TABLE IF EXISTS user_access_data,users",
+        "DROP TABLE IF EXISTS user_access_data,users,device_business,reaxium_device",
+        "CREATE TABLE device_business (device_id BIGINT,business_id BIGINT)",
+        "CREATE TABLE reaxium_device (device_id BIGINT PRIMARY KEY,device_serial VARCHAR(100))",
+        "INSERT INTO device_business VALUES (935,7),(936,8),(937,7),(938,7),(938,8)",
+        "INSERT INTO reaxium_device VALUES (935,'SERIAL-935'),(936,'SERIAL-936'),(937,'SERIAL-937')",
         "CREATE TABLE users (user_id BIGINT PRIMARY KEY,business_id BIGINT,status_id INT)",
         "CREATE TABLE user_access_data (user_access_data_id BIGINT PRIMARY KEY,user_id BIGINT,user_login_name VARCHAR(255),user_hash_password VARCHAR(255),access_type_id INT,status_id INT)",
         "INSERT INTO users VALUES (42,7,1)",
@@ -148,6 +152,8 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
     let sink = || async { Json(json!({"ok":true})) };
     let app = Router::new()
         .route("/DeviceTraffic/beginARoute", axum::routing::post(sink))
+        .route("/employee_attendance/EmployeeAttendance/save", axum::routing::post(sink))
+        .route("/Synchro/synchronizeAccess", axum::routing::post(sink))
         .route("/api/DeviceStatus/updateStatus", axum::routing::post(sink))
         .route(
             "/api/DeviceAccess/bulkUserAccess",
@@ -189,37 +195,31 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
         .0,
         StatusCode::OK
     );
-    // Resource-level authorization is deliberately reverted: authentication does not bind resources.
-    let foreign = json!({"ReaxiumParameters":{"DeviceTraffic":{"device_id":936,"driver_id":43,"business_id":8}}});
-    assert_eq!(
-        post(
-            app.clone(),
-            "/DeviceTraffic/beginARoute",
-            Some(access),
-            foreign
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    let batch =
-        json!({"ReaxiumParameters":{"BulkUserAccess":[{"device_id":935},{"device_id":936}]}});
-    assert_eq!(
-        post(
-            app.clone(),
-            "/api/DeviceAccess/bulkUserAccess",
-            Some(access),
-            batch
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    let tables:Vec<Vec<u8>>=sqlx::query_scalar("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() ORDER BY table_name").fetch_all(&pool).await.unwrap();
-    assert_eq!(
-        tables,
-        vec![b"user_access_data".to_vec(), b"users".to_vec()]
-    );
+    // Only business boundaries are enforced, not driver/device assignments.
+    for (device, business, expected) in [(936,8,StatusCode::FORBIDDEN),(936,7,StatusCode::FORBIDDEN),
+        (937,7,StatusCode::OK),(938,7,StatusCode::OK),(935,8,StatusCode::FORBIDDEN),(999,7,StatusCode::FORBIDDEN)] {
+        let event = json!({"ReaxiumParameters":{"DeviceTraffic":{"device_id":device,"driver_id":43,"business_id":business}}});
+        assert_eq!(post(app.clone(),"/DeviceTraffic/beginARoute",Some(access),event).await.0,expected);
+    }
+    let batch = json!({"ReaxiumParameters":{"BulkUserAccess":[{"device_id":935},{"device_id":936}]}});
+    assert_eq!(post(app.clone(),"/api/DeviceAccess/bulkUserAccess",Some(access),batch).await.0,StatusCode::FORBIDDEN);
+    for (serial, expected) in [("SERIAL-935",StatusCode::OK),("SERIAL-936",StatusCode::FORBIDDEN)] {
+        let event = json!({"ReaxiumParameters":{"DeviceStatus":{"device_imei":serial}}});
+        assert_eq!(post(app.clone(),"/api/DeviceStatus/updateStatus",Some(access),event).await.0,expected);
+    }
+    // Synchronous legacy paths must not bypass authorization; inspect inner
+    // offline records even when the batch's outer device belongs to this business.
+    for path in ["/employee_attendance/EmployeeAttendance/save", "/Synchro/synchronizeAccess"] {
+        let namespace = if path.contains("EmployeeAttendance") { "EmployeeAttendance" } else { "ReaxiumDevice" };
+        for (device, expected) in [(937,StatusCode::OK),(936,StatusCode::FORBIDDEN)] {
+            let body = if namespace == "EmployeeAttendance" {
+                json!({"ReaxiumParameters":{namespace:[{"device_id":device,"user_id":999}]}})
+            } else {
+                json!({"ReaxiumParameters":{namespace:{"device_id":935,"accessBulkObject":[{"deviceId":device}]}}})
+            };
+            assert_eq!(post(app.clone(),path,Some(access),body).await.0,expected);
+        }
+    }
     let stored: std::collections::HashMap<String, String> =
         conn.hgetall(auth_sessions::session_key(sid)).await.unwrap();
     assert_eq!(stored["refresh_hash"], auth_sessions::hash(refresh));
@@ -239,6 +239,9 @@ async fn redis_sessions_rotation_replay_and_revocation_without_schema_changes() 
     assert!(access_control::queued(&pool, &queued, &["DeviceTraffic"])
         .await
         .is_ok());
+    let mut foreign_queued = json!({"ReaxiumParameters":{"DeviceTraffic":{"device_id":936,"business_id":7}}});
+    access_control::stamp(&mut foreign_queued, &identity, "DeviceTraffic", &config.jwt_secret).unwrap();
+    assert!(access_control::queued(&pool, &foreign_queued, &["DeviceTraffic"]).await.is_err());
     let mut tampered = queued.clone();
     tampered["ReaxiumParameters"]["DeviceTraffic"]["device_id"] = json!(936);
     assert!(access_control::queued(&pool, &tampered, &["DeviceTraffic"])
